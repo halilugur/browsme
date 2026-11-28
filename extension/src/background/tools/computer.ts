@@ -33,6 +33,7 @@ async function captureAndStore(
   options: {
     scale?: number;
     clip?: { x: number; y: number; width: number; height: number };
+    fullPage?: boolean;
     actionDesc?: string;
     actionType?: string;
     coordinate?: [number, number];
@@ -42,7 +43,8 @@ async function captureAndStore(
   try {
     const shot = await ctx.cdp.captureScreenshot(tabId, {
       scale: options.scale,
-      clip: options.clip
+      clip: options.clip,
+      fullPage: options.fullPage
     });
     const saved = ctx.images.save({
       base64: shot.base64,
@@ -142,10 +144,23 @@ export async function handleComputer(
   }
 
   if (action === "screenshot") {
+    let clip: { x: number; y: number; width: number; height: number } | undefined;
+    if (typeof args.ref === "string" && args.ref.trim()) {
+      const frameId = typeof args.frameId === "number" ? args.frameId : 0;
+      const pos = await ctx.tabs.resolveElementCoordinate(tabId, args.ref.trim(), frameId);
+      clip = {
+        x: Math.max(0, Math.round(pos.x - pos.width / 2)),
+        y: Math.max(0, Math.round(pos.y - pos.height / 2)),
+        width: Math.max(1, Math.round(pos.width)),
+        height: Math.max(1, Math.round(pos.height))
+      };
+    }
     return captureAndStore(tabId, ctx, {
       scale: typeof args.scale === "number" ? args.scale : 1,
+      clip,
+      fullPage: Boolean(args.fullPage) && !clip,
       actionType: "screenshot",
-      actionDesc: "Screenshot"
+      actionDesc: clip ? `Screenshot ${args.ref}` : args.fullPage ? "Full Page Screenshot" : "Screenshot"
     });
   }
 

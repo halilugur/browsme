@@ -265,11 +265,44 @@
 
       <div style="margin-top:8px;">
         <button id="console-btn" type="button">Emit Diagnostics</button>
+        <button id="mock-fetch-btn" type="button">Fetch /api/mock-me</button>
         <button id="alert-btn" type="button">Trigger Alert</button>
         <button id="confirm-btn" type="button">Trigger Confirm</button>
         <button id="prompt-btn" type="button">Trigger Prompt</button>
       </div>
       <pre id="state-preview">window.__testState initializing...</pre>
+    </section>
+
+    <!-- 6. Structured Table & ARIA Grid (extract_table) -->
+    <section>
+      <h2>6. Structured Table &amp; ARIA Grid</h2>
+      <table id="metrics-table" style="width:100%; border-collapse:collapse; font-size:12px;">
+        <thead>
+          <tr style="border-bottom:1px solid var(--border); color:var(--cyan); text-align:left;">
+            <th style="padding:4px 6px;">Tool</th>
+            <th style="padding:4px 6px;">Category</th>
+            <th style="padding:4px 6px;">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr style="border-bottom:1px solid var(--border);">
+            <td style="padding:4px 6px;">wait_for</td>
+            <td style="padding:4px 6px;">interaction</td>
+            <td style="padding:4px 6px;">Ready</td>
+          </tr>
+          <tr style="border-bottom:1px solid var(--border);">
+            <td style="padding:4px 6px;">network_intercept</td>
+            <td style="padding:4px 6px;">diagnostics</td>
+            <td style="padding:4px 6px;">Ready</td>
+          </tr>
+          <tr>
+            <td style="padding:4px 6px;">extract_table</td>
+            <td style="padding:4px 6px;">dom</td>
+            <td style="padding:4px 6px;">Ready</td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="mock-result" style="margin-top:8px; font-size:12px; color:var(--muted);">Mock response: pending</div>
     </section>
   </div>
 
@@ -476,6 +509,15 @@
     };
 
     document.getElementById("console-btn").addEventListener("click", () => void window.__emitDiagnostics());
+    document.getElementById("mock-fetch-btn").addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/mock-me");
+        const text = await res.text();
+        document.getElementById("mock-result").textContent = `Mock (${res.status}): ${text}`;
+      } catch (err) {
+        document.getElementById("mock-result").textContent = `Fetch error: ${String(err)}`;
+      }
+    });
     document.getElementById("alert-btn").addEventListener("click", () => {
       window.alert("Browsme Alert!");
       window.__testState.alertDismissed = true;

@@ -69,12 +69,12 @@ node bridge/dist/cli.js <toolName> '{"arg":"value"}'
 5. **Stop gracefully when blocked**:
    - If a site requires sign-in, 2FA, payment confirmation, or a CAPTCHA/anti-bot gate, **never attempt to bypass it**. Pause and ask the user to complete that step in Chrome, then continue after they confirm.
 
-## 4. Available Tool Categories (32 Tools)
+## 4. Available Tool Categories (37 Tools)
 
-- **Interaction:** `computer`, `browser_batch`
-- **DOM & JS:** `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`
-- **Navigation & Tabs:** `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `list_frames`
-- **Diagnostics:** `read_console_messages`, `read_network_requests`, `handle_dialog`
+- **Interaction:** `computer` (`screenshot` also supports `fullPage: true` or element `ref`), `browser_batch`, `wait_for` (`selector`, `text`, `url`, `networkIdle`)
+- **DOM & JS:** `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`, `extract_table`
+- **Navigation & Tabs:** `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `emulate_device`, `list_frames`
+- **Diagnostics:** `read_console_messages`, `read_network_requests`, `read_network_response`, `network_intercept`, `handle_dialog`
 - **Media & Files:** `gif_creator`, `file_upload`, `upload_image`, `page_pdf`
 - **Browser Data:** `cookies_manage`, `storage_manage`, `downloads_manage`, `history_search`, `bookmarks_manage`
 - **Workflows & Scheduling:** `workflow_recorder`, `shortcuts_list`, `shortcuts_execute`, `shortcuts_save`, `shortcuts_delete`

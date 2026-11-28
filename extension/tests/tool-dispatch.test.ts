@@ -183,6 +183,24 @@ function installChromeMock() {
         if (fnSrc.includes("DataTransfer") && fnSrc.includes("dt.items.add")) {
           return [{ result: { ok: true, count: 1, totalBytes: 12, tagName: "div" } }];
         }
+        if (fnSrc.includes("queryWithShadows") && fnSrc.includes("isElemVisible")) {
+          return [{ result: { ok: true, reason: "DOM conditions met" } }];
+        }
+        if (fnSrc.includes("rawRows") && fnSrc.includes("tableCount")) {
+          return [
+            {
+              result: {
+                ok: true,
+                tableCount: 1,
+                headers: ["Tool", "Status"],
+                rows: [{ Tool: "wait_for", Status: "Ready" }],
+                rawRows: [["wait_for", "Ready"]],
+                rowCount: 1,
+                truncated: false
+              }
+            }
+          ];
+        }
         return [{ result: { title: "Example", url: "https://example.com/app", text: "Hello Browsme", length: 13 } }];
       })
     },
@@ -204,9 +222,14 @@ function installChromeMock() {
         ) => {
           debuggerCalls.push({ method, params });
           if (method === "Page.getLayoutMetrics") {
-            cb({ cssLayoutViewport: { clientWidth: 1280, clientHeight: 800 } });
+            cb({
+              cssLayoutViewport: { clientWidth: 1280, clientHeight: 800 },
+              cssContentSize: { width: 1280, height: 2400 }
+            });
           } else if (method === "Page.captureScreenshot") {
             cb({ data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" });
+          } else if (method === "Network.getResponseBody") {
+            cb({ body: '{"ok":true,"items":[1,2]}', base64Encoded: false });
           } else if (method === "Runtime.evaluate") {
             cb({ result: { type: "number", value: 42 } });
           } else if (method === "Page.printToPDF") {
@@ -933,5 +956,155 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     expect(res2.success).toBe(true);
     expect(res2.output).toBe("top-await-ok");
     expect(replModes).toEqual([false, true]);
+  });
+
+  it("supports wait_for, read_network_response, fullPage/ref screenshot, emulate_device, network_intercept, and extract_table", async () => {
+    // 1. wait_for (selector + url + networkIdle)
+    const wf = await registry.execute("wait_for", {
+      tabId: 101,
+      selector: "#ready",
+      url: "example.com",
+      networkIdle: true,
+      idleMs: 100
+    });
+    expect(wf.success).toBe(true);
+
+    // 2. fullPage screenshot & element ref clip screenshot
+    const fullShot = await registry.execute("computer", {
+      action: "screenshot",
+      fullPage: true,
+      tabId: 101
+    });
+    expect(fullShot.success).toBe(true);
+    expect(
+      env.debuggerCalls.some(
+        (c) =>
+          c.method === "Page.captureScreenshot" &&
+          c.params?.captureBeyondViewport === true &&
+          (c.params?.clip as { height?: number })?.height === 2400
+      )
+    ).toBe(true);
+
+    const refShot = await registry.execute("computer", {
+      action: "screenshot",
+      ref: "ref_1",
+      tabId: 101
+    });
+    expect(refShot.success).toBe(true);
+    expect(
+      env.debuggerCalls.some(
+        (c) =>
+          c.method === "Page.captureScreenshot" &&
+          (c.params?.clip as { width?: number; height?: number })?.width === 80 &&
+          (c.params?.clip as { height?: number })?.height === 32
+      )
+    ).toBe(true);
+
+    // 3. read_network_response with header redaction
+    await registry.execute("read_network_requests", { tabId: 101 });
+    env.emitCdpEvent(101, "Network.requestWillBeSent", {
+      requestId: "req_body_1",
+      request: {
+        url: "https://api.example.com/v1/users?token=abc",
+        method: "GET",
+        headers: { Authorization: "Bearer supersecret", Accept: "application/json" }
+      },
+      documentURL: "https://example.com/app",
+      type: "Fetch"
+    });
+    env.emitCdpEvent(101, "Network.responseReceived", {
+      requestId: "req_body_1",
+      response: {
+        status: 200,
+        statusText: "OK",
+        mimeType: "application/json",
+        headers: { "Set-Cookie": "sid=xyz", "Content-Type": "application/json" }
+      }
+    });
+    env.emitCdpEvent(101, "Network.loadingFinished", { requestId: "req_body_1" });
+
+    const bodyRes = await registry.execute("read_network_response", {
+      tabId: 101,
+      urlPattern: "api.example.com/v1/users"
+    });
+    expect(bodyRes.success).toBe(true);
+    expect(bodyRes.output).toContain('"ok": true');
+    const bodyData = bodyRes.data as {
+      requestHeaders?: Record<string, string>;
+      responseHeaders?: Record<string, string>;
+    };
+    expect(bodyData.requestHeaders?.Authorization).toBe("REDACTED");
+    expect(bodyData.requestHeaders?.Accept).toBe("application/json");
+    expect(bodyData.responseHeaders?.["Set-Cookie"]).toBe("REDACTED");
+
+    // 4. emulate_device preset + dark mode + geo + network + reset
+    const emu = await registry.execute("emulate_device", {
+      tabId: 101,
+      preset: "iphone_15",
+      colorScheme: "dark",
+      geolocation: { latitude: 41.0082, longitude: 28.9784 },
+      network: "fast_3g"
+    });
+    expect(emu.success).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Emulation.setDeviceMetricsOverride")).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Emulation.setEmulatedMedia")).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Emulation.setGeolocationOverride")).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Network.emulateNetworkConditions")).toBe(true);
+
+    const emuReset = await registry.execute("emulate_device", { tabId: 101, action: "reset" });
+    expect(emuReset.success).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Emulation.clearDeviceMetricsOverride")).toBe(true);
+
+    // 5. network_intercept mock / block / unmatched / clear
+    const mockRule = await registry.execute("network_intercept", {
+      tabId: 101,
+      action: "add_rule",
+      urlPattern: "*api/mock*",
+      mode: "mock",
+      status: 201,
+      body: '{"mocked":true}'
+    });
+    expect(mockRule.success).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Fetch.enable")).toBe(true);
+
+    const blockRule = await registry.execute("network_intercept", {
+      tabId: 101,
+      action: "add_rule",
+      urlPattern: "*ads.tracker*",
+      mode: "block"
+    });
+    expect(blockRule.success).toBe(true);
+
+    env.emitCdpEvent(101, "Fetch.requestPaused", {
+      requestId: "f_1",
+      request: { url: "https://example.com/api/mock?x=1", method: "GET" }
+    });
+    env.emitCdpEvent(101, "Fetch.requestPaused", {
+      requestId: "f_2",
+      request: { url: "https://ads.tracker.net/p.js", method: "GET" }
+    });
+    env.emitCdpEvent(101, "Fetch.requestPaused", {
+      requestId: "f_3",
+      request: { url: "https://example.com/app.js", method: "GET" }
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(env.debuggerCalls.some((c) => c.method === "Fetch.fulfillRequest" && c.params?.responseCode === 201)).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Fetch.failRequest" && c.params?.requestId === "f_2")).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Fetch.continueRequest" && c.params?.requestId === "f_3")).toBe(true);
+
+    const listRules = await registry.execute("network_intercept", { tabId: 101, action: "list_rules" });
+    expect(listRules.success).toBe(true);
+    expect((listRules.data as { rules: Array<{ hitCount: number }> }).rules[0]?.hitCount).toBe(1);
+
+    const clearRules = await registry.execute("network_intercept", { tabId: 101, action: "clear_rules" });
+    expect(clearRules.success).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Fetch.disable")).toBe(true);
+
+    // 6. extract_table
+    const tbl = await registry.execute("extract_table", { tabId: 101, index: 0 });
+    expect(tbl.success).toBe(true);
+    expect((tbl.data as { rowCount: number }).rowCount).toBe(1);
+    expect(tbl.output).toContain('"Tool": "wait_for"');
   });
 });

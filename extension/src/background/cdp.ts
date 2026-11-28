@@ -41,11 +41,64 @@ export interface BeforeunloadOutcome {
   timestamp: number;
 }
 
+export interface NetworkInterceptRule {
+  id: string;
+  urlPattern: string;
+  method?: string;
+  mode: "block" | "mock" | "modify_headers";
+  status?: number;
+  body?: string;
+  contentType?: string;
+  headers?: Record<string, string>;
+  errorReason?: string;
+  hitCount: number;
+}
+
+const SENSITIVE_HEADER_RE =
+  /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token)$/i;
+
+function redactHeaders(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v === undefined || v === null) continue;
+    out[k] = SENSITIVE_HEADER_RE.test(k) ? "REDACTED" : String(v);
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function matchInterceptUrl(url: string, rawPattern: string): boolean {
+  const pattern = rawPattern.trim();
+  if (!pattern || pattern === "*") return true;
+  if (pattern.includes("*")) {
+    const escaped = pattern
+      .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, ".*");
+    return new RegExp(escaped, "i").test(url);
+  }
+  return url.toLowerCase().includes(pattern.toLowerCase());
+}
+
 export class CdpManager {
   private attachedTabs = new Set<number>();
   private attachPromises = new Map<number, Promise<void>>();
   private consoleByTab = new Map<number, { domain: string; items: ConsoleMessageEntry[] }>();
   private networkByTab = new Map<number, { domain: string; items: NetworkRequestEntry[] }>();
+  private inFlightNetworkByTab = new Map<number, Set<string>>();
+  private lastNetworkActivityByTab = new Map<number, number>();
+  private interceptRulesByTab = new Map<number, NetworkInterceptRule[]>();
   private dialogsByTab = new Map<number, JsDialogInfo>();
   private beforeunloadPolicyByTab = new Map<number, "accept" | "dismiss">();
   private beforeunloadOutcomeByTab = new Map<number, BeforeunloadOutcome>();
@@ -83,6 +136,9 @@ export class CdpManager {
       this.attachedTabs.delete(tabId);
       this.dialogsByTab.delete(tabId);
       this.screencastRefs.delete(tabId);
+      this.inFlightNetworkByTab.delete(tabId);
+      this.lastNetworkActivityByTab.delete(tabId);
+      this.interceptRulesByTab.delete(tabId);
     });
   }
 
@@ -155,11 +211,22 @@ export class CdpManager {
       });
     } else if (method === "Network.requestWillBeSent") {
       const reqId = String(params.requestId || "");
-      const req = params.request as { url?: string; method?: string } | undefined;
+      const req = params.request as
+        | { url?: string; method?: string; headers?: Record<string, unknown> }
+        | undefined;
       const redirect = params.redirectResponse as { status?: number } | undefined;
       if (redirect) {
         const existing = this.findLastNetwork(tabId, reqId);
         if (existing) existing.status = redirect.status;
+      }
+      if (reqId) {
+        let inflight = this.inFlightNetworkByTab.get(tabId);
+        if (!inflight) {
+          inflight = new Set();
+          this.inFlightNetworkByTab.set(tabId, inflight);
+        }
+        inflight.add(reqId);
+        this.lastNetworkActivityByTab.set(tabId, Date.now());
       }
       if (req?.url) {
         const docUrl = typeof params.documentURL === "string" ? params.documentURL : req.url;
@@ -169,6 +236,7 @@ export class CdpManager {
           url: redactSensitiveUrl(req.url),
           method: String(req.method || "GET"),
           resourceType: typeof params.type === "string" ? params.type : undefined,
+          requestHeaders: redactHeaders(req.headers),
           timestamp: Date.now(),
           domain
         });
@@ -176,16 +244,32 @@ export class CdpManager {
     } else if (method === "Network.responseReceived") {
       const reqId = String(params.requestId || "");
       const resp = params.response as
-        | { status?: number; statusText?: string; mimeType?: string }
+        | {
+            status?: number;
+            statusText?: string;
+            mimeType?: string;
+            headers?: Record<string, unknown>;
+          }
         | undefined;
       const entry = this.findLastNetwork(tabId, reqId);
       if (entry && resp) {
         entry.status = resp.status;
         entry.statusText = resp.statusText;
         entry.mimeType = resp.mimeType;
+        entry.responseHeaders = redactHeaders(resp.headers) ?? entry.responseHeaders;
+      }
+    } else if (method === "Network.loadingFinished") {
+      const reqId = String(params.requestId || "");
+      if (reqId) {
+        this.inFlightNetworkByTab.get(tabId)?.delete(reqId);
+        this.lastNetworkActivityByTab.set(tabId, Date.now());
       }
     } else if (method === "Network.loadingFailed") {
       const reqId = String(params.requestId || "");
+      if (reqId) {
+        this.inFlightNetworkByTab.get(tabId)?.delete(reqId);
+        this.lastNetworkActivityByTab.set(tabId, Date.now());
+      }
       const entry = this.findLastNetwork(tabId, reqId);
       if (entry) {
         const reasons = [
@@ -195,6 +279,8 @@ export class CdpManager {
         ].filter(Boolean);
         entry.failure = reasons.join(", ") || "loading_failed";
       }
+    } else if (method === "Fetch.requestPaused") {
+      void this.handleFetchPaused(tabId, params);
     } else if (method === "Page.javascriptDialogOpening") {
       const dialogType = String(params.type || "alert") as JsDialogInfo["type"];
       if (dialogType === "beforeunload") {
@@ -324,6 +410,164 @@ export class CdpManager {
     return items;
   }
 
+  getNetworkActivity(tabId: number): { inFlight: number; lastActivityAt: number } {
+    return {
+      inFlight: this.inFlightNetworkByTab.get(tabId)?.size ?? 0,
+      lastActivityAt: this.lastNetworkActivityByTab.get(tabId) ?? 0
+    };
+  }
+
+  async getNetworkResponseBody(
+    tabId: number,
+    requestId: string
+  ): Promise<{ body: string; base64Encoded: boolean }> {
+    const res = await this.sendCommand<{ body?: string; base64Encoded?: boolean }>(
+      tabId,
+      "Network.getResponseBody",
+      { requestId }
+    );
+    return {
+      body: typeof res.body === "string" ? res.body : "",
+      base64Encoded: Boolean(res.base64Encoded)
+    };
+  }
+
+  private async handleFetchPaused(
+    tabId: number,
+    params: Record<string, unknown>
+  ): Promise<void> {
+    const requestId = String(params.requestId || "");
+    if (!requestId) return;
+    try {
+      const req = params.request as
+        | { url?: string; method?: string; headers?: Record<string, string> }
+        | undefined;
+      const url = String(req?.url || "");
+      const method = String(req?.method || "GET").toUpperCase();
+      const rules = this.interceptRulesByTab.get(tabId) ?? [];
+      const matched = rules.find(
+        (r) =>
+          matchInterceptUrl(url, r.urlPattern) &&
+          (!r.method || r.method.toUpperCase() === method)
+      );
+
+      if (!matched) {
+        await this.rawCommand(tabId, "Fetch.continueRequest", { requestId });
+        return;
+      }
+
+      matched.hitCount += 1;
+
+      if (matched.mode === "block") {
+        await this.rawCommand(tabId, "Fetch.failRequest", {
+          requestId,
+          errorReason: matched.errorReason || "BlockedByClient"
+        });
+        return;
+      }
+
+      if (matched.mode === "mock") {
+        const hdrs: Array<{ name: string; value: string }> = [];
+        let hasContentType = false;
+        if (matched.headers) {
+          for (const [k, v] of Object.entries(matched.headers)) {
+            if (k.toLowerCase() === "content-type") hasContentType = true;
+            hdrs.push({ name: k, value: String(v) });
+          }
+        }
+        if (!hasContentType) {
+          hdrs.push({
+            name: "content-type",
+            value: matched.contentType || "application/json; charset=utf-8"
+          });
+        }
+        await this.rawCommand(tabId, "Fetch.fulfillRequest", {
+          requestId,
+          responseCode: matched.status ?? 200,
+          responseHeaders: hdrs,
+          body: utf8ToBase64(matched.body ?? "")
+        });
+        return;
+      }
+
+      const mergedMap = new Map<string, string>();
+      if (req?.headers) {
+        for (const [k, v] of Object.entries(req.headers)) {
+          mergedMap.set(k, String(v));
+        }
+      }
+      if (matched.headers) {
+        for (const [k, v] of Object.entries(matched.headers)) {
+          mergedMap.set(k, String(v));
+        }
+      }
+      const mergedHeaders = Array.from(mergedMap.entries()).map(([name, value]) => ({
+        name,
+        value
+      }));
+      await this.rawCommand(tabId, "Fetch.continueRequest", {
+        requestId,
+        headers: mergedHeaders
+      });
+    } catch {
+      await this.rawCommand(tabId, "Fetch.continueRequest", { requestId }).catch(() => {});
+    }
+  }
+
+  async addInterceptRule(
+    tabId: number,
+    input: Omit<NetworkInterceptRule, "id" | "hitCount"> & { id?: string }
+  ): Promise<NetworkInterceptRule> {
+    await this.attach(tabId);
+    const rules = this.interceptRulesByTab.get(tabId) ?? [];
+    const rule: NetworkInterceptRule = {
+      ...input,
+      id:
+        input.id?.trim() ||
+        `ic_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      hitCount: 0
+    };
+    const wasEmpty = rules.length === 0;
+    const idx = rules.findIndex((r) => r.id === rule.id);
+    if (idx >= 0) rules[idx] = rule;
+    else rules.push(rule);
+    this.interceptRulesByTab.set(tabId, rules);
+    if (wasEmpty) {
+      await this.sendCommand(tabId, "Fetch.enable", {
+        patterns: [{ urlPattern: "*", requestStage: "Request" }]
+      });
+    }
+    return { ...rule };
+  }
+
+  async removeInterceptRule(tabId: number, ruleId: string): Promise<boolean> {
+    const rules = this.interceptRulesByTab.get(tabId);
+    if (!rules) return false;
+    const next = rules.filter((r) => r.id !== ruleId);
+    if (next.length === rules.length) return false;
+    if (next.length === 0) {
+      this.interceptRulesByTab.delete(tabId);
+      await this.sendCommand(tabId, "Fetch.disable", {}).catch(() => {});
+    } else {
+      this.interceptRulesByTab.set(tabId, next);
+    }
+    return true;
+  }
+
+  listInterceptRules(tabId: number): NetworkInterceptRule[] {
+    return (this.interceptRulesByTab.get(tabId) ?? []).map((r) => ({ ...r }));
+  }
+
+  async clearInterceptRules(tabId: number): Promise<number> {
+    const rules = this.interceptRulesByTab.get(tabId) ?? [];
+    const count = rules.length;
+    this.interceptRulesByTab.delete(tabId);
+    if (count > 0) {
+      await this.sendCommand(tabId, "Fetch.disable", {}).catch(() => {});
+    }
+    return count;
+  }
+
   clearNetworkRequests(tabId: number): void {
     this.networkByTab.delete(tabId);
   }
@@ -368,6 +612,9 @@ export class CdpManager {
     this.attachPromises.delete(tabId);
     this.consoleByTab.delete(tabId);
     this.networkByTab.delete(tabId);
+    this.inFlightNetworkByTab.delete(tabId);
+    this.lastNetworkActivityByTab.delete(tabId);
+    this.interceptRulesByTab.delete(tabId);
     this.dialogsByTab.delete(tabId);
     this.beforeunloadPolicyByTab.delete(tabId);
     this.beforeunloadOutcomeByTab.delete(tabId);
@@ -817,6 +1064,7 @@ export class CdpManager {
     options: {
       scale?: number;
       clip?: { x: number; y: number; width: number; height: number };
+      fullPage?: boolean;
       format?: "png" | "jpeg";
     } = {}
   ): Promise<ScreenshotResult> {
@@ -834,6 +1082,8 @@ export class CdpManager {
       const layout = await this.sendCommand<{
         cssLayoutViewport?: { clientWidth?: number; clientHeight?: number };
         layoutViewport?: { clientWidth?: number; clientHeight?: number };
+        cssContentSize?: { width?: number; height?: number };
+        contentSize?: { width?: number; height?: number };
       }>(tabId, "Page.getLayoutMetrics");
 
       const viewportW =
@@ -850,12 +1100,39 @@ export class CdpManager {
         format: reqFormat,
         fromSurface: true
       };
+      let captureW = viewportW;
+      let captureH = viewportH;
+
       if (options.clip) {
+        captureW = Math.max(1, options.clip.width);
+        captureH = Math.max(1, options.clip.height);
         captureParams.clip = {
           x: Math.max(0, options.clip.x),
           y: Math.max(0, options.clip.y),
-          width: Math.max(1, options.clip.width),
-          height: Math.max(1, options.clip.height),
+          width: captureW,
+          height: captureH,
+          scale: 1
+        };
+      } else if (options.fullPage) {
+        const contentW = Math.max(
+          viewportW,
+          Math.ceil(layout.cssContentSize?.width ?? layout.contentSize?.width ?? viewportW)
+        );
+        const contentH = Math.min(
+          16_000,
+          Math.max(
+            viewportH,
+            Math.ceil(layout.cssContentSize?.height ?? layout.contentSize?.height ?? viewportH)
+          )
+        );
+        captureW = contentW;
+        captureH = contentH;
+        captureParams.captureBeyondViewport = true;
+        captureParams.clip = {
+          x: 0,
+          y: 0,
+          width: contentW,
+          height: contentH,
           scale: 1
         };
       }
@@ -880,9 +1157,8 @@ export class CdpManager {
         );
       }
 
-      const baseW = options.clip ? Math.max(1, options.clip.width) : viewportW;
-      const baseH = options.clip ? Math.max(1, options.clip.height) : viewportH;
-      const targetDims = computeScaledDimensions(baseW, baseH, options.scale ?? 1, 1600);
+      const maxDim = options.fullPage && !options.clip ? 4096 : 1600;
+      const targetDims = computeScaledDimensions(captureW, captureH, options.scale ?? 1, maxDim);
 
       const needsResize =
         targetDims.effectiveScale < 0.99 || shot.data.length > MAX_BASE64_CHARS;
@@ -915,7 +1191,7 @@ export class CdpManager {
         }
       }
 
-      if (!options.clip) {
+      if (!options.clip && !options.fullPage) {
         this.lastMetricsByTab.set(tabId, {
           width: targetDims.width,
           height: targetDims.height,

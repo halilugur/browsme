@@ -135,6 +135,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
           minimum: 0.1,
           maximum: 1,
           description: "Scale factor in [0.1, 1] for 'screenshot' or 'zoom' (default 1)."
+        },
+        fullPage: {
+          type: "boolean",
+          description: "Capture the entire scrollable page (for 'screenshot' action, default false)."
         }
       },
       required: ["action"]
@@ -799,6 +803,187 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         description: { type: "string", description: "Optional shortcut description." }
       },
       required: ["action"]
+    }
+  },
+  {
+    name: "wait_for",
+    category: "interaction",
+    riskLevel: "read",
+    description:
+      "Wait until a DOM selector, visible text, URL pattern, and/or network idle condition is met (reduces flaky fixed sleeps in SPAs).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId: { type: "number", description: "Target tab ID." },
+        selector: { type: "string", description: "CSS selector to wait for (pierces open shadow roots)." },
+        state: {
+          type: "string",
+          enum: ["visible", "attached", "hidden", "detached"],
+          description: "Selector state to wait for (default 'visible')."
+        },
+        text: { type: "string", description: "Visible page text substring to wait for." },
+        url: { type: "string", description: "URL substring or wildcard pattern (*foo*) to wait for." },
+        networkIdle: {
+          type: "boolean",
+          description: "Wait until zero in-flight network requests remain for idleMs."
+        },
+        idleMs: {
+          type: "number",
+          minimum: 100,
+          maximum: 10000,
+          description: "Required quiet duration for networkIdle (default 500ms)."
+        },
+        timeoutMs: {
+          type: "number",
+          minimum: 200,
+          maximum: 60000,
+          description: "Maximum wait time in ms (default 15000)."
+        },
+        pollMs: {
+          type: "number",
+          minimum: 50,
+          maximum: 2000,
+          description: "Polling interval in ms (default 150)."
+        }
+      },
+      required: []
+    }
+  },
+  {
+    name: "read_network_response",
+    category: "diagnostics",
+    riskLevel: "read",
+    description:
+      "Read captured HTTP response body (via CDP Network.getResponseBody) and redacted request/response headers by requestId or URL pattern.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId: { type: "number", description: "Target tab ID." },
+        requestId: { type: "string", description: "Request ID shown in read_network_requests." },
+        urlPattern: {
+          type: "string",
+          description: "Case-insensitive URL substring to pick the most recent matching request if requestId is omitted."
+        },
+        parseJson: {
+          type: "boolean",
+          description: "Pretty-print JSON responses when valid (default true)."
+        },
+        maxChars: {
+          type: "number",
+          minimum: 200,
+          maximum: 200000,
+          description: "Maximum response characters to return (default 20000)."
+        }
+      },
+      required: []
+    }
+  },
+  {
+    name: "emulate_device",
+    category: "navigation",
+    riskLevel: "write",
+    description:
+      "Emulate mobile/tablet viewports (iphone_15, pixel_8, ipad_pro, desktop_hd), dark/light color scheme, reduced motion, geolocation, timezone, locale, or offline/3G/4G network conditions via CDP, or reset.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId: { type: "number", description: "Target tab ID." },
+        action: {
+          type: "string",
+          enum: ["set", "reset"],
+          description: "'set' applies overrides (default), 'reset' clears all device/network/media/geo emulation."
+        },
+        preset: {
+          type: "string",
+          enum: ["iphone_15", "pixel_8", "ipad_pro", "desktop_hd"],
+          description: "Device viewport, DPR, touch, and user-agent preset."
+        },
+        width: { type: "number", minimum: 200, maximum: 3840, description: "Custom viewport width in CSS px." },
+        height: { type: "number", minimum: 200, maximum: 2160, description: "Custom viewport height in CSS px." },
+        deviceScaleFactor: { type: "number", minimum: 0.5, maximum: 4, description: "Device pixel ratio." },
+        mobile: { type: "boolean", description: "Emulate mobile viewport & screen orientation." },
+        touch: { type: "boolean", description: "Enable touch event emulation." },
+        userAgent: { type: "string", description: "Custom User-Agent string." },
+        colorScheme: {
+          type: "string",
+          enum: ["dark", "light", "no-preference"],
+          description: "Emulate prefers-color-scheme CSS media feature."
+        },
+        reducedMotion: {
+          type: "string",
+          enum: ["reduce", "no-preference"],
+          description: "Emulate prefers-reduced-motion CSS media feature."
+        },
+        geolocation: {
+          type: "object",
+          properties: {
+            latitude: { type: "number" },
+            longitude: { type: "number" },
+            accuracy: { type: "number" }
+          },
+          required: ["latitude", "longitude"],
+          description: "Mock GPS coordinates."
+        },
+        timezoneId: { type: "string", description: "IANA timezone ID (e.g., 'Europe/Istanbul')." },
+        locale: { type: "string", description: "Locale override (e.g., 'tr-TR')." },
+        network: {
+          type: "string",
+          enum: ["online", "offline", "slow_3g", "fast_3g", "4g"],
+          description: "Network throttling profile."
+        }
+      },
+      required: []
+    }
+  },
+  {
+    name: "network_intercept",
+    category: "diagnostics",
+    riskLevel: "sensitive",
+    description:
+      "Intercept HTTP requests on a tab via CDP Fetch to block ads/trackers, mock JSON/text responses, or inject/override request headers.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId: { type: "number", description: "Target tab ID." },
+        action: {
+          type: "string",
+          enum: ["add_rule", "remove_rule", "list_rules", "clear_rules"],
+          description: "Intercept rule management operation."
+        },
+        ruleId: { type: "string", description: "Rule ID (optional on add_rule, required on remove_rule)." },
+        urlPattern: { type: "string", description: "URL substring or wildcard (*api/users*) to match." },
+        method: { type: "string", description: "Optional HTTP method filter (GET, POST, ...)." },
+        mode: {
+          type: "string",
+          enum: ["block", "mock", "modify_headers"],
+          description: "Intercept behavior when matched."
+        },
+        status: { type: "number", minimum: 100, maximum: 599, description: "HTTP status code for 'mock' (default 200)." },
+        body: { type: "string", description: "Response body text/JSON for 'mock' mode." },
+        contentType: { type: "string", description: "Content-Type header for 'mock' (default application/json)." },
+        headers: { type: "object", description: "Headers map for 'mock' response or 'modify_headers' request." }
+      },
+      required: ["action"]
+    }
+  },
+  {
+    name: "extract_table",
+    category: "dom",
+    riskLevel: "read",
+    description:
+      "Extract an HTML <table> or ARIA [role='table'|'grid'] into clean structured JSON headers and row objects without dumping the full DOM tree.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        tabId: { type: "number", description: "Target tab ID." },
+        frameId: { type: "number", description: "Target frameId (default 0)." },
+        ref: { type: "string", description: "Optional element ref of the table/grid." },
+        selector: { type: "string", description: "Optional CSS selector for the table/grid (pierces shadow roots)." },
+        index: { type: "number", minimum: 0, description: "Zero-based table index on page if ref/selector omitted (default 0)." },
+        maxRows: { type: "number", minimum: 1, maximum: 1000, description: "Max rows to extract (default 100)." },
+        includeLinks: { type: "boolean", description: "Include href links found in each row (default false)." }
+      },
+      required: []
     }
   }
 ];

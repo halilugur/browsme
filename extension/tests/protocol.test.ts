@@ -9,17 +9,19 @@ import {
 } from "@browsme/shared";
 
 describe("Bridge wire protocol and tool schemas", () => {
-  it("defines all 32 expected browser tools with valid schemas", () => {
-    expect(TOOL_DEFINITIONS.length).toBe(32);
+  it("defines all 37 expected browser tools with valid schemas", () => {
+    expect(TOOL_DEFINITIONS.length).toBe(37);
     const names = new Set(TOOL_DEFINITIONS.map((t) => t.name));
     for (const expected of [
       "computer",
       "browser_batch",
+      "wait_for",
       "read_page",
       "find",
       "form_input",
       "get_page_text",
       "javascript_tool",
+      "extract_table",
       "navigate",
       "tabs_context",
       "tabs_create",
@@ -27,9 +29,12 @@ describe("Bridge wire protocol and tool schemas", () => {
       "tabs_activate",
       "tabs_group",
       "resize_window",
+      "emulate_device",
       "list_frames",
       "read_console_messages",
       "read_network_requests",
+      "read_network_response",
+      "network_intercept",
       "handle_dialog",
       "gif_creator",
       "file_upload",

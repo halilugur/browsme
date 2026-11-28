@@ -71,10 +71,10 @@ describe("BrowsmeBridgeServer integration", () => {
 
     const connectedStatus = await fetch(`${baseHttp}/api/status`).then((r) => r.json());
     expect(connectedStatus.connected).toBe(true);
-    expect(connectedStatus.toolCount).toBe(32);
+    expect(connectedStatus.toolCount).toBe(37);
 
     const toolsRes = await fetch(`${baseHttp}/api/tools`).then((r) => r.json());
-    expect(toolsRes.tools.length).toBe(32);
+    expect(toolsRes.tools.length).toBe(37);
 
     const toolRes = await fetch(`${baseHttp}/api/tool`, {
       method: "POST",

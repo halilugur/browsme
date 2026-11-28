@@ -67,7 +67,8 @@ export const DEFAULT_SENSITIVE_TOOLS: string[] = [
   "cookies_manage",
   "storage_manage",
   "downloads_manage",
-  "handle_dialog"
+  "handle_dialog",
+  "network_intercept"
 ];
 
 export const DEFAULT_SETTINGS: BrowsmeSettings = {
@@ -166,6 +167,8 @@ export interface NetworkRequestEntry {
   statusText?: string;
   mimeType?: string;
   failure?: string;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
   timestamp: number;
   domain: string;
 }

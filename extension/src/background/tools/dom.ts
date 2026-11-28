@@ -477,3 +477,216 @@ export async function handleJavascriptTool(
     data: { value: out.value, frameId }
   };
 }
+
+export async function handleExtractTable(
+  args: Record<string, unknown>,
+  ctx: ToolContext
+): Promise<ToolResult> {
+  const settings = ctx.permissions.getSettings();
+  const tab = await ctx.tabs.resolveTabId(
+    typeof args.tabId === "number" ? args.tabId : undefined,
+    settings
+  );
+  const tabId = tab.id!;
+  const frameId = typeof args.frameId === "number" ? args.frameId : 0;
+  const ref = typeof args.ref === "string" ? args.ref.trim() : "";
+  const selector = typeof args.selector === "string" ? args.selector.trim() : "";
+  const index = typeof args.index === "number" && args.index >= 0 ? Math.floor(args.index) : 0;
+  const maxRows = Math.max(1, Math.min(1000, Number(args.maxRows ?? 100)));
+  const includeLinks = Boolean(args.includeLinks);
+
+  if (ref) {
+    await ctx.tabs.ensureA11yScript(tabId, frameId);
+  }
+
+  const res = await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [frameId] },
+    func: (
+      refArg: string,
+      selectorArg: string,
+      tableIndex: number,
+      rowLimit: number,
+      withLinks: boolean
+    ) => {
+      const clean = (s: string | null | undefined) => (s || "").replace(/\s+/g, " ").trim();
+      const queryAllWithShadows = (sel: string): Element[] => {
+        const out: Element[] = [];
+        const visit = (root: Document | ShadowRoot) => {
+          try {
+            out.push(...Array.from(root.querySelectorAll(sel)));
+          } catch {
+            // Ignore invalid selector
+          }
+          const all = root.querySelectorAll("*");
+          for (let i = 0; i < all.length; i++) {
+            const sr = (all[i] as HTMLElement).shadowRoot;
+            if (sr) visit(sr);
+          }
+        };
+        visit(document);
+        return out;
+      };
+
+      const tables = queryAllWithShadows('table, [role="table"], [role="grid"]');
+      let target: Element | null = null;
+
+      if (refArg) {
+        const el = window.__browsmeElementMap?.[refArg]?.deref() ?? null;
+        if (!el || !el.isConnected) {
+          return { ok: false, errorCode: "ref_stale", error: `Element '${refArg}' not found or disconnected.` };
+        }
+        target = el.closest('table, [role="table"], [role="grid"]') || el;
+      } else if (selectorArg) {
+        const hits = queryAllWithShadows(selectorArg);
+        target = hits[0] ?? null;
+        if (!target) {
+          return { ok: false, errorCode: "element_not_found", error: `No table matched selector '${selectorArg}'.` };
+        }
+      } else {
+        target = tables[tableIndex] ?? null;
+        if (!target) {
+          return {
+            ok: false,
+            errorCode: "element_not_found",
+            error:
+              tables.length === 0
+                ? "No <table> or ARIA [role='table'/'grid'] found on page."
+                : `Table index ${tableIndex} out of range (found ${tables.length}).`
+          };
+        }
+      }
+
+      let headers: string[] = [];
+      const rawRows: string[][] = [];
+      const links: Array<Array<{ text: string; href: string }>> = [];
+
+      if (target.tagName.toLowerCase() === "table") {
+        const tableEl = target as HTMLTableElement;
+        const theadRow = tableEl.tHead?.rows?.[0];
+        if (theadRow) {
+          headers = Array.from(theadRow.cells).map((c) => clean(c.textContent));
+        }
+
+        const allRows = Array.from(tableEl.rows);
+        for (const row of allRows) {
+          if (theadRow && row === theadRow) continue;
+          const cells = Array.from(row.cells);
+          if (headers.length === 0 && cells.length > 0 && cells.every((c) => c.tagName.toLowerCase() === "th")) {
+            headers = cells.map((c) => clean(c.textContent));
+            continue;
+          }
+          if (rawRows.length >= rowLimit) break;
+
+          const rowVals: string[] = [];
+          const rowLinks: Array<{ text: string; href: string }> = [];
+          for (const cell of cells) {
+            const val = clean(cell.textContent);
+            const span = Math.max(1, (cell as HTMLTableCellElement).colSpan || 1);
+            for (let s = 0; s < span; s++) rowVals.push(val);
+            if (withLinks) {
+              for (const a of Array.from(cell.querySelectorAll("a[href]"))) {
+                rowLinks.push({
+                  text: clean(a.textContent),
+                  href: (a as HTMLAnchorElement).href
+                });
+              }
+            }
+          }
+          if (rowVals.length > 0) {
+            rawRows.push(rowVals);
+            if (withLinks) links.push(rowLinks);
+          }
+        }
+      } else {
+        const rowEls = Array.from(target.querySelectorAll('[role="row"]'));
+        for (const rowEl of rowEls) {
+          const headerCells = Array.from(rowEl.querySelectorAll('[role="columnheader"]'));
+          if (headers.length === 0 && headerCells.length > 0) {
+            headers = headerCells.map((c) => clean(c.textContent));
+            continue;
+          }
+          if (rawRows.length >= rowLimit) break;
+          const dataCells = Array.from(rowEl.querySelectorAll('[role="cell"], [role="gridcell"], [role="rowheader"]'));
+          if (dataCells.length === 0) continue;
+          rawRows.push(dataCells.map((c) => clean(c.textContent)));
+          if (withLinks) {
+            const rowLinks: Array<{ text: string; href: string }> = [];
+            for (const c of dataCells) {
+              for (const a of Array.from(c.querySelectorAll("a[href]"))) {
+                rowLinks.push({
+                  text: clean(a.textContent),
+                  href: (a as HTMLAnchorElement).href
+                });
+              }
+            }
+            links.push(rowLinks);
+          }
+        }
+      }
+
+      const maxCols = Math.max(headers.length, ...rawRows.map((r) => r.length), 0);
+      const normalizedHeaders = Array.from({ length: maxCols }, (_, i) => headers[i] || `col_${i + 1}`);
+      const rows = rawRows.map((r) => {
+        const obj: Record<string, string> = {};
+        for (let i = 0; i < normalizedHeaders.length; i++) {
+          obj[normalizedHeaders[i]!] = r[i] ?? "";
+        }
+        return obj;
+      });
+
+      return {
+        ok: true,
+        tableCount: tables.length,
+        headers: normalizedHeaders,
+        rows,
+        rawRows,
+        ...(withLinks ? { links } : {}),
+        rowCount: rows.length,
+        truncated: rawRows.length >= rowLimit
+      };
+    },
+    args: [ref, selector, index, maxRows, includeLinks]
+  });
+
+  const out = res[0]?.result as
+    | {
+        ok: true;
+        tableCount: number;
+        headers: string[];
+        rows: Array<Record<string, string>>;
+        rawRows: string[][];
+        links?: Array<Array<{ text: string; href: string }>>;
+        rowCount: number;
+        truncated: boolean;
+      }
+    | { ok: false; errorCode: string; error: string }
+    | undefined;
+
+  if (!out?.ok) {
+    return {
+      success: false,
+      error: out?.error || "Failed to extract table.",
+      errorCode: (out?.errorCode as ToolResult["errorCode"]) || "tool_execution_failed"
+    };
+  }
+
+  return {
+    success: true,
+    output: JSON.stringify(
+      { headers: out.headers, rowCount: out.rowCount, rows: out.rows },
+      null,
+      2
+    ),
+    data: {
+      tabId,
+      frameId,
+      tableCount: out.tableCount,
+      headers: out.headers,
+      rows: out.rows,
+      rawRows: out.rawRows,
+      ...(out.links ? { links: out.links } : {}),
+      rowCount: out.rowCount,
+      truncated: out.truncated
+    }
+  };
+}

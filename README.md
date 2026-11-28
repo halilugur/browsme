@@ -175,14 +175,14 @@ Both Native Messaging (`stdin`/`stdout` 32-bit little-endian framing) and WebSoc
   }
   ```
 
-## All 32 Automation Tools
+## All 37 Automation Tools
 
 | Category | Tools | Highlights |
 | :--- | :--- | :--- |
-| **Interaction** | `computer`, `browser_batch` | Click/drag/hover/scroll, `viewport` & `screenshot` coordinate spaces, Unicode typing via `Input.insertText`, key chords & Mac editing commands, up to 50 batched actions |
-| **DOM & JS** | `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool` | A11y tree with `WeakRef` refs, cross-frame semantic/role search, React/Vue-safe inputs, CDP REPL with top-level `await` & iframe `MAIN` world |
-| **Navigation & Tabs** | `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `list_frames` | Auto-grouping into `Browsme` tab group, `beforeunload` policy handling, child frame discovery |
-| **Diagnostics** | `read_console_messages`, `read_network_requests`, `handle_dialog` | Console & network capture with automatic sensitive query param redaction, JS dialog control |
+| **Interaction** | `computer`, `browser_batch`, `wait_for` | Click/drag/hover/scroll, `viewport` & `screenshot` coordinate spaces, `fullPage` & element `ref` screenshots, smart SPA waiting (`selector`, `text`, `url`, `networkIdle`), Unicode typing, up to 50 batched actions |
+| **DOM & JS** | `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`, `extract_table` | A11y tree with `WeakRef` refs, cross-frame semantic/role search, HTML/ARIA table JSON extraction, React/Vue-safe inputs, CDP JS evaluation |
+| **Navigation & Tabs** | `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `emulate_device`, `list_frames` | Background auto-grouping into `Browsme`, device/viewport/dark-mode/GPS/network emulation presets, `beforeunload` policy, iframe discovery |
+| **Diagnostics** | `read_console_messages`, `read_network_requests`, `read_network_response`, `network_intercept`, `handle_dialog` | Console/network capture with sensitive header & query redaction, response body inspection, CDP `Fetch` request mocking/blocking, JS dialog control |
 | **Media & Files** | `gif_creator`, `file_upload`, `upload_image`, `page_pdf` | Offscreen canvas action-overlay GIF export (`gif.js`), CDP file uploads, `Page.printToPDF` |
 | **Browser Data** | `cookies_manage`, `storage_manage`, `downloads_manage`, `history_search`, `bookmarks_manage` | Full local cookie, `localStorage`/`sessionStorage`, download, history, and bookmark management |
 | **Workflows & Shortcuts** | `workflow_recorder`, `shortcuts_list`, `shortcuts_execute`, `shortcuts_save`, `shortcuts_delete` | Live event recording with password masking (`{{password}}`) and calendar scheduling via `chrome.alarms` |

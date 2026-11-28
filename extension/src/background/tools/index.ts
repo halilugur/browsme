@@ -26,16 +26,20 @@ import { handleComputer } from "./computer.js";
 import type { ToolContext, ToolHandler } from "./context.js";
 import {
   handleDialog,
+  handleNetworkIntercept,
   handleReadConsoleMessages,
-  handleReadNetworkRequests
+  handleReadNetworkRequests,
+  handleReadNetworkResponse
 } from "./diagnostics.js";
 import {
+  handleExtractTable,
   handleFind,
   handleFormInput,
   handleGetPageText,
   handleJavascriptTool,
   handleReadPage
 } from "./dom.js";
+import { handleEmulateDevice } from "./emulation.js";
 import {
   handleFileUpload,
   handleGifCreator,
@@ -52,21 +56,19 @@ import {
   handleTabsCreate,
   handleTabsGroup
 } from "./navigation.js";
-import {
-  handleShortcutsDelete,
-  handleShortcutsExecute,
-  handleShortcutsList,
-  handleShortcutsSave
-} from "./shortcutsTool.js";
+import { handleShortcutsDelete, handleShortcutsExecute, handleShortcutsList, handleShortcutsSave } from "./shortcutsTool.js";
+import { handleWaitFor } from "./wait.js";
 import { handleWorkflowRecorder } from "./workflowTool.js";
 
 const HANDLERS: Record<string, ToolHandler> = {
   computer: handleComputer,
+  wait_for: handleWaitFor,
   read_page: handleReadPage,
   find: handleFind,
   form_input: handleFormInput,
   get_page_text: handleGetPageText,
   javascript_tool: handleJavascriptTool,
+  extract_table: handleExtractTable,
   navigate: handleNavigate,
   tabs_context: handleTabsContext,
   tabs_create: handleTabsCreate,
@@ -74,9 +76,12 @@ const HANDLERS: Record<string, ToolHandler> = {
   tabs_activate: handleTabsActivate,
   tabs_group: handleTabsGroup,
   resize_window: handleResizeWindow,
+  emulate_device: handleEmulateDevice,
   list_frames: handleListFrames,
   read_console_messages: handleReadConsoleMessages,
   read_network_requests: handleReadNetworkRequests,
+  read_network_response: handleReadNetworkResponse,
+  network_intercept: handleNetworkIntercept,
   handle_dialog: handleDialog,
   gif_creator: handleGifCreator,
   file_upload: handleFileUpload,
