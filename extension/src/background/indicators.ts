@@ -3,7 +3,7 @@ import type { BrowsmeSettings } from "@browsme/shared";
 const BROWSME_FAVICON_DATA_URL =
   "data:image/svg+xml," +
   encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#171614"/><path d="M17 44V20C17 17.8 18.8 16 21 16H43C45.2 16 47 17.8 47 20V29" stroke="#F5F2EB" stroke-width="4.5" stroke-linecap="round"/><path d="M17 31V43C17 45.2 18.8 47 21 47H28" stroke="#F5F2EB" stroke-width="4.5" stroke-linecap="round"/><path d="M31 28L50 36L41 39.5L37.5 48.5L31 28Z" fill="#E06D3B"/></svg>'
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#090C10"/><path d="M17 44V20C17 17.8 18.8 16 21 16H43C45.2 16 47 17.8 47 20V29" stroke="#ECF6F9" stroke-width="4.5" stroke-linecap="round"/><path d="M17 31V43C17 45.2 18.8 47 21 47H28" stroke="#ECF6F9" stroke-width="4.5" stroke-linecap="round"/><path d="M31 28L50 36L41 39.5L37.5 48.5L31 28Z" fill="#00F0FF"/></svg>'
   );
 
 export class IndicatorManager {

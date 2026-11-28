@@ -65,17 +65,17 @@ function drawClickIndicator(
   ctx.save();
   ctx.beginPath();
   ctx.arc(x, y, 15 * scaleFactor, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(56, 189, 248, 0.30)";
+  ctx.fillStyle = "rgba(0, 240, 255, 0.30)";
   ctx.fill();
 
   ctx.beginPath();
   ctx.arc(x, y, 11 * scaleFactor, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(2, 132, 199, 0.50)";
+  ctx.fillStyle = "rgba(0, 195, 215, 0.50)";
   ctx.fill();
 
   ctx.beginPath();
   ctx.arc(x, y, 11 * scaleFactor, 0, Math.PI * 2);
-  ctx.strokeStyle = "#38bdf8";
+  ctx.strokeStyle = "#00F0FF";
   ctx.lineWidth = 2 * scaleFactor;
   ctx.stroke();
   ctx.restore();

@@ -72,7 +72,7 @@ export const DEFAULT_SETTINGS: BrowsmeSettings = {
   accessScope: "all_tabs",
   autoGroupNewTabs: true,
   defaultGroupTitle: "Browsme",
-  defaultGroupColor: "blue",
+  defaultGroupColor: "cyan",
   permissionMode: "autonomous",
   blockedUrlPatterns: [],
   allowedUrlPatterns: [],

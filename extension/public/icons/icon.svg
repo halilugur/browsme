@@ -1,29 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect x="8" y="8" width="112" height="112" rx="28" fill="#171614"/>
-  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="27.25" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1.5"/>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="#090C10"/>
+  <rect x="8.75" y="8.75" width="110.5" height="110.5" rx="27.25" stroke="#00F0FF" stroke-opacity="0.24" stroke-width="1.5"/>
   <!-- Architectural open viewport frame -->
   <path
     d="M34 52V40C34 35.5817 37.5817 32 42 32H86C90.4183 32 94 35.5817 94 40V58"
-    stroke="#F5F2EB"
+    stroke="#ECF6F9"
     stroke-width="7.5"
     stroke-linecap="round"
     stroke-linejoin="round"
   />
   <path
     d="M34 62V86C34 90.4183 37.5817 94 42 94H56"
-    stroke="#F5F2EB"
+    stroke="#ECF6F9"
     stroke-width="7.5"
     stroke-linecap="round"
     stroke-linejoin="round"
   />
-  <!-- Top window bar rule & warm indicator dot -->
-  <line x1="45" y1="45" x2="83" y2="45" stroke="#F5F2EB" stroke-opacity="0.32" stroke-width="4" stroke-linecap="round"/>
-  <circle cx="46" cy="45" r="3.2" fill="#E06D3B"/>
-  <!-- Precision terracotta cursor breaking the lower-right corner -->
+  <!-- Top window bar rule & neon indicator dot -->
+  <line x1="45" y1="45" x2="83" y2="45" stroke="#00F0FF" stroke-opacity="0.35" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="46" cy="45" r="3.2" fill="#00F0FF"/>
+  <!-- Precision neon cursor breaking the lower-right corner -->
   <path
     d="M62 56L99 71.5L81.5 78.5L74.5 96L62 56Z"
-    fill="#E06D3B"
-    stroke="#171614"
+    fill="#00F0FF"
+    stroke="#090C10"
     stroke-width="3"
     stroke-linejoin="round"
   />

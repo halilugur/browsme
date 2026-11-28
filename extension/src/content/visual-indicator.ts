@@ -8,8 +8,8 @@ declare global {
 
 (() => {
   const SVG_NS = "http://www.w3.org/2000/svg";
-  const ACCENT_RGB = "224, 109, 59";
-  const PILL_RGB = "23, 22, 20";
+  const ACCENT_RGB = "0, 240, 255";
+  const PILL_RGB = "9, 12, 16";
 
   let host: HTMLDivElement | null = null;
   let shadow: ShadowRoot | null = null;
@@ -243,9 +243,9 @@ declare global {
         position: absolute;
         inset: 0;
         box-shadow:
-          inset 0 0 0 2.5px rgba(${ACCENT_RGB}, 0.9),
-          inset 0 0 18px rgba(${ACCENT_RGB}, 0.55),
-          inset 0 0 40px rgba(${ACCENT_RGB}, 0.25);
+          inset 0 0 0 2.5px rgba(${ACCENT_RGB}, 0.95),
+          inset 0 0 22px rgba(${ACCENT_RGB}, 0.6),
+          inset 0 0 48px rgba(${ACCENT_RGB}, 0.28);
         animation: browsme-pulse 2.2s ease-in-out infinite;
       }
       #browsme-pill {
@@ -352,7 +352,7 @@ declare global {
         position: relative;
         top: -2px;
         left: -3px;
-        filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.35));
+        filter: drop-shadow(0 0 6px rgba(0, 240, 255, 0.7)) drop-shadow(0 2px 4px rgba(0, 0, 0, 0.45));
       }
       #browsme-cursor-label {
         position: absolute;
@@ -362,13 +362,13 @@ declare global {
         max-width: 240px;
         padding: 3px 8px;
         border-radius: 4px 10px 10px 10px;
-        background: #C85627;
-        color: #fff;
-        font: 500 12px/16px system-ui, sans-serif;
+        background: #00F0FF;
+        color: #041316;
+        font: 600 12px/16px system-ui, sans-serif;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+        box-shadow: 0 0 14px rgba(0, 240, 255, 0.45), 0 2px 8px rgba(0, 0, 0, 0.35);
         transition: opacity 180ms linear;
       }
       #browsme-cursor-label::before {
@@ -463,8 +463,8 @@ declare global {
       svg.setAttribute("viewBox", "0 0 18 18");
       const path = document.createElementNS(SVG_NS, "path");
       path.setAttribute("d", "M2.2 1.6 L15.4 7.9 L9.5 9.8 L7.2 15.8 Z");
-      path.setAttribute("fill", "#E06D3B");
-      path.setAttribute("stroke", "#ffffff");
+      path.setAttribute("fill", "#00F0FF");
+      path.setAttribute("stroke", "#041316");
       path.setAttribute("stroke-width", "1.5");
       path.setAttribute("stroke-linejoin", "round");
       svg.appendChild(path);

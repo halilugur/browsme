@@ -1,26 +1,28 @@
 :root {
   color-scheme: light dark;
-  --bg: #111110;
-  --surface: #181816;
-  --surface-recessed: #131311;
-  --surface-hover: #22211e;
-  --border: rgba(244, 242, 237, 0.09);
-  --border-strong: rgba(244, 242, 237, 0.16);
-  --text: #f4f2ed;
-  --text-secondary: #a8a49c;
-  --muted: #76726b;
-  --accent: #e06d3b;
-  --accent-hover: #ea7d4d;
-  --accent-soft: rgba(224, 109, 59, 0.14);
-  --accent-ring: rgba(224, 109, 59, 0.35);
-  --ok: #34a853;
-  --ok-soft: rgba(52, 168, 83, 0.13);
-  --warn: #d99b26;
-  --warn-soft: rgba(217, 155, 38, 0.13);
-  --err: #e05252;
-  --err-soft: rgba(224, 82, 82, 0.13);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --bg: #090c10;
+  --surface: #0f141b;
+  --surface-recessed: #0b0f14;
+  --surface-hover: #161e28;
+  --border: rgba(0, 240, 255, 0.12);
+  --border-strong: rgba(0, 240, 255, 0.26);
+  --text: #ecf6f9;
+  --text-secondary: #9bb0ba;
+  --muted: #667a85;
+  --accent: #00f0ff;
+  --accent-hover: #47f6ff;
+  --accent-fg: #041316;
+  --accent-soft: rgba(0, 240, 255, 0.13);
+  --accent-ring: rgba(0, 240, 255, 0.42);
+  --accent-glow: 0 0 16px rgba(0, 240, 255, 0.28);
+  --ok: #00e699;
+  --ok-soft: rgba(0, 230, 153, 0.14);
+  --warn: #ffd166;
+  --warn-soft: rgba(255, 209, 102, 0.14);
+  --err: #ff4d6d;
+  --err-soft: rgba(255, 77, 109, 0.14);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.44);
   --sans: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -28,27 +30,29 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f6f4ef;
+    --bg: #f2f8fa;
     --surface: #ffffff;
-    --surface-recessed: #efece5;
-    --surface-hover: #e7e3da;
-    --border: rgba(23, 22, 20, 0.09);
-    --border-strong: rgba(23, 22, 20, 0.17);
-    --text: #171614;
-    --text-secondary: #5c5953;
-    --muted: #8a867e;
-    --accent: #c85627;
-    --accent-hover: #b44a1f;
-    --accent-soft: rgba(200, 86, 39, 0.1);
-    --accent-ring: rgba(200, 86, 39, 0.28);
-    --ok: #267d3d;
-    --ok-soft: rgba(38, 125, 61, 0.1);
-    --warn: #a66f08;
-    --warn-soft: rgba(166, 111, 8, 0.1);
-    --err: #b92d2d;
-    --err-soft: rgba(185, 45, 45, 0.1);
-    --shadow-sm: 0 1px 2px rgba(23, 22, 20, 0.05);
-    --shadow-md: 0 8px 20px rgba(23, 22, 20, 0.08);
+    --surface-recessed: #e6f2f5;
+    --surface-hover: #d8ecf1;
+    --border: rgba(6, 30, 38, 0.1);
+    --border-strong: rgba(0, 152, 178, 0.28);
+    --text: #071920;
+    --text-secondary: #3e5d68;
+    --muted: #6e8993;
+    --accent: #00a8bd;
+    --accent-hover: #008fa1;
+    --accent-fg: #ffffff;
+    --accent-soft: rgba(0, 168, 189, 0.11);
+    --accent-ring: rgba(0, 168, 189, 0.34);
+    --accent-glow: 0 0 12px rgba(0, 168, 189, 0.22);
+    --ok: #059669;
+    --ok-soft: rgba(5, 150, 105, 0.1);
+    --warn: #b45309;
+    --warn-soft: rgba(180, 83, 9, 0.1);
+    --err: #dc2626;
+    --err-soft: rgba(220, 38, 38, 0.1);
+    --shadow-sm: 0 1px 2px rgba(6, 30, 38, 0.06);
+    --shadow-md: 0 8px 20px rgba(6, 30, 38, 0.09);
   }
 }
 
@@ -266,8 +270,9 @@ button:disabled {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
   font-weight: 600;
+  box-shadow: var(--accent-glow);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -478,7 +483,7 @@ textarea {
 
 .chip.active {
   background: var(--accent-soft);
-  border-color: rgba(224, 109, 59, 0.4);
+  border-color: var(--accent-ring);
   color: var(--accent);
   font-weight: 600;
 }
@@ -511,7 +516,7 @@ textarea {
 
 .tool-row.active {
   background: var(--accent-soft);
-  border-color: rgba(224, 109, 59, 0.35);
+  border-color: var(--accent-ring);
 }
 
 .risk-dot {
@@ -652,7 +657,7 @@ textarea {
 
 .switch input:checked + .switch-track::after {
   transform: translateX(15px);
-  background: #ffffff;
+  background: var(--accent-fg);
 }
 
 /* Output & Screenshot */
@@ -783,7 +788,7 @@ textarea {
   margin-top: -9px;
   border-radius: 50%;
   border: 2px solid var(--accent);
-  background: rgba(224, 109, 59, 0.28);
+  background: rgba(0, 240, 255, 0.28);
   box-shadow: 0 0 0 2px #fff;
   pointer-events: none;
 }

@@ -144,23 +144,26 @@ export function brandLogoSvg(size = 24): SVGSVGElement {
   bg.setAttribute("width", "116");
   bg.setAttribute("height", "116");
   bg.setAttribute("rx", "28");
-  bg.setAttribute("fill", "#171614");
+  bg.setAttribute("fill", "#090C10");
+  bg.setAttribute("stroke", "#00F0FF");
+  bg.setAttribute("stroke-opacity", "0.28");
+  bg.setAttribute("stroke-width", "2");
 
   const frame1 = document.createElementNS(SVG_NS, "path");
   frame1.setAttribute("d", "M34 52V40C34 35.6 37.6 32 42 32H86C90.4 32 94 35.6 94 40V58");
-  frame1.setAttribute("stroke", "#F5F2EB");
+  frame1.setAttribute("stroke", "#ECF6F9");
   frame1.setAttribute("stroke-width", "8");
   frame1.setAttribute("stroke-linecap", "round");
 
   const frame2 = document.createElementNS(SVG_NS, "path");
   frame2.setAttribute("d", "M34 62V86C34 90.4 37.6 94 42 94H56");
-  frame2.setAttribute("stroke", "#F5F2EB");
+  frame2.setAttribute("stroke", "#ECF6F9");
   frame2.setAttribute("stroke-width", "8");
   frame2.setAttribute("stroke-linecap", "round");
 
   const pointer = document.createElementNS(SVG_NS, "path");
   pointer.setAttribute("d", "M62 56L99 71.5L81.5 78.5L74.5 96L62 56Z");
-  pointer.setAttribute("fill", "#E06D3B");
+  pointer.setAttribute("fill", "#00F0FF");
 
   svg.append(bg, frame1, frame2, pointer);
   return svg;

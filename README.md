@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-E06D3B.svg" alt="License: Apache-2.0" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-00D8E8.svg" alt="License: Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/Chrome-MV3%20(116%2B)-171614.svg" alt="Chrome MV3 116+" />
   <img src="https://img.shields.io/badge/TypeScript-5.7-171614.svg" alt="TypeScript 5.7" />
   <img src="https://img.shields.io/badge/Tools-32-171614.svg" alt="32 Tools" />
