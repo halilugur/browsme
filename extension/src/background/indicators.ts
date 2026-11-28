@@ -28,6 +28,10 @@ export class IndicatorManager {
     return this.activeTabs.has(tabId) || (!this.staticDismissed && this.staticGroupTabs.has(tabId));
   }
 
+  hasActiveIndicators(): boolean {
+    return this.activeTabs.size > 0 || this.staticGroupTabs.size > 0;
+  }
+
   async show(tabId: number, settings: BrowsmeSettings, bannerText?: string): Promise<void> {
     this.activeTabs.add(tabId);
     this.mainTabId = tabId;

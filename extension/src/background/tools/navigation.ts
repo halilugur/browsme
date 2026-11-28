@@ -116,6 +116,10 @@ export async function handleTabsCreate(
     group: typeof args.group === "boolean" ? args.group : undefined
   });
 
+  if (ctx.source !== "sidepanel") {
+    ctx.tabs.markAgentCreated(tab.id);
+  }
+
   return {
     success: true,
     output: `Created tab ${tab.id}${tab.url ? ` (${tab.url})` : ""}.`,
@@ -127,26 +131,46 @@ export async function handleTabsClose(
   args: Record<string, unknown>,
   ctx: ToolContext
 ): Promise<ToolResult> {
-  const ids = new Set<number>();
-  if (typeof args.tabId === "number") ids.add(args.tabId);
+  const explicitIds = new Set<number>();
+  if (typeof args.tabId === "number") explicitIds.add(args.tabId);
   if (Array.isArray(args.tabIds)) {
     for (const id of args.tabIds) {
-      if (typeof id === "number") ids.add(id);
+      if (typeof id === "number") explicitIds.add(id);
     }
   }
-  if (ids.size === 0) {
+
+  let closedAgentIds: number[] = [];
+  if (args.closeAgentTabs === true) {
+    closedAgentIds = await ctx.tabs.closeAgentCreatedTabs({ skipAudible: true });
+    for (const id of closedAgentIds) {
+      explicitIds.delete(id);
+    }
+  }
+
+  if (explicitIds.size === 0 && closedAgentIds.length === 0) {
+    if (args.closeAgentTabs === true) {
+      return {
+        success: true,
+        output: "No agent-created tabs to close.",
+        data: { closedTabIds: [] }
+      };
+    }
     return {
       success: false,
-      error: "Provide 'tabId' or 'tabIds' to close.",
+      error: "Provide 'tabId', 'tabIds', or 'closeAgentTabs: true' to close.",
       errorCode: "invalid_arguments"
     };
   }
-  const list = Array.from(ids);
-  await ctx.tabs.closeTabs(list);
+
+  const remaining = Array.from(explicitIds);
+  if (remaining.length > 0) {
+    await ctx.tabs.closeTabs(remaining);
+  }
+  const allClosed = [...closedAgentIds, ...remaining];
   return {
     success: true,
-    output: `Closed tab(s): ${list.join(", ")}.`,
-    data: { closedTabIds: list }
+    output: `Closed tab(s): ${allClosed.join(", ")}.`,
+    data: { closedTabIds: allClosed }
   };
 }
 

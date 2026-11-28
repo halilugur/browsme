@@ -32,6 +32,7 @@ function installChromeMock() {
     }
   ];
 
+  let nextTabId = 102;
   const chromeMock = {
     runtime: {
       id: "browsme-test-id",
@@ -61,11 +62,12 @@ function installChromeMock() {
       query: vi.fn(async () => mockTabs),
       get: vi.fn(async (tabId: number) => mockTabs.find((t) => t.id === tabId) ?? mockTabs[0]),
       create: vi.fn(async (props: { url?: string; active?: boolean }) => {
+        const id = nextTabId++;
         const created = {
-          id: 102,
+          id,
           windowId: 1,
           groupId: -1,
-          index: 1,
+          index: mockTabs.length,
           title: "New Tab",
           url: props.url || "about:blank",
           active: props.active ?? true,
@@ -236,6 +238,7 @@ function installChromeMock() {
   (globalThis as unknown as { chrome: unknown }).chrome = chromeMock;
 
   return {
+    mockTabs,
     debuggerCalls,
     emitCdpEvent(tabId: number, method: string, params: Record<string, unknown>) {
       for (const l of debuggerListeners) l({ tabId }, method, params);
@@ -247,18 +250,22 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
   let env: ReturnType<typeof installChromeMock>;
   let registry: ToolRegistry;
   let bridge: BridgeManager;
+  let permissions: PermissionManager;
+  let indicators: IndicatorManager;
 
   beforeEach(() => {
     env = installChromeMock();
     const cdp = new CdpManager();
     cdp.initializeListeners();
     const offscreen = new OffscreenManager();
+    permissions = new PermissionManager();
+    indicators = new IndicatorManager();
     registry = new ToolRegistry({
       cdp,
       tabs: new TabManager(),
-      permissions: new PermissionManager(),
+      permissions,
       images: new ImageStore(),
-      indicators: new IndicatorManager(),
+      indicators,
       gifRecorder: new GifRecorder(offscreen),
       offscreen,
       shortcuts: new ShortcutManager(),
@@ -473,5 +480,63 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     // Stop all detaches debugger and clears idle timers
     registry.stopAll();
     expect((globalThis as unknown as { chrome: { debugger: { detach: unknown } } }).chrome.debugger.detach).toHaveBeenCalled();
+  });
+
+  it("closes agent-created non-audible tabs via closeAgentTabs while preserving user and audible tabs", async () => {
+    const t1 = await registry.execute("tabs_create", { url: "https://example.com/a" }, "native");
+    const t2 = await registry.execute("tabs_create", { url: "https://example.com/music" }, "native");
+    expect(t1.success).toBe(true);
+    expect(t2.success).toBe(true);
+
+    const id1 = (t1.data as { id: number }).id;
+    const id2 = (t2.data as { id: number }).id;
+    env.mockTabs.find((t) => t.id === id2)!.audible = true;
+
+    const closeRes = await registry.execute("tabs_close", { closeAgentTabs: true }, "native");
+    expect(closeRes.success).toBe(true);
+    expect((closeRes.data as { closedTabIds: number[] }).closedTabIds).toEqual([id1]);
+    expect(env.mockTabs.map((t) => t.id)).toEqual([101, id2]);
+  });
+
+  it("auto-closes idle agent tabs and still hides indicators when a non-visual tool runs last", async () => {
+    vi.useFakeTimers();
+    try {
+      await permissions.load();
+      await permissions.updateSettings({
+        indicators: {
+          ...permissions.getSettings().indicators,
+          autoHideAfterIdleMs: 1000,
+          autoCloseAgentTabsSec: 5
+        }
+      });
+
+      const created = await registry.execute(
+        "tabs_create",
+        { url: "https://example.com/idle" },
+        "native"
+      );
+      expect(created.success).toBe(true);
+      const tabId = (created.data as { id: number }).id;
+
+      await registry.execute(
+        "navigate",
+        { url: "https://example.com/idle", tabId, waitUntilLoad: false },
+        "native"
+      );
+      expect(indicators.hasActiveIndicators()).toBe(true);
+
+      // Non-visual tool finishes last — must not strand indicators or skip idle close
+      await registry.execute("tabs_context", {}, "native");
+
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(indicators.hasActiveIndicators()).toBe(false);
+      expect(env.mockTabs.some((t) => t.id === tabId)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(4100);
+      expect(env.mockTabs.map((t) => t.id)).toEqual([101]);
+    } finally {
+      registry.stopAll();
+      vi.useRealTimers();
+    }
   });
 });

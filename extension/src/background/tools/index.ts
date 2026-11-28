@@ -113,6 +113,7 @@ export class ToolRegistry {
   private logs: ToolExecutionLogEntry[] = [];
   private activeControllers = new Set<AbortController>();
   private idleHideTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private onStateChange?: () => void;
 
   constructor(private deps: ToolRegistryDeps) {}
@@ -136,6 +137,13 @@ export class ToolRegistry {
     }
   }
 
+  private clearIdleCloseTimer(): void {
+    if (this.idleCloseTimer) {
+      clearTimeout(this.idleCloseTimer);
+      this.idleCloseTimer = null;
+    }
+  }
+
   private scheduleIdleHide(delayMs: number): void {
     this.clearIdleHideTimer();
     if (delayMs <= 0) {
@@ -150,8 +158,29 @@ export class ToolRegistry {
     }, delayMs);
   }
 
+  private scheduleIdleClose(delayMs: number): void {
+    this.clearIdleCloseTimer();
+    if (delayMs <= 0) return;
+    this.idleCloseTimer = setTimeout(() => {
+      this.idleCloseTimer = null;
+      if (this.activeControllers.size !== 0) return;
+      void this.deps.tabs
+        .closeAgentCreatedTabs({ skipAudible: true })
+        .then((closed) => {
+          for (const id of closed) {
+            this.deps.cdp.cleanupTab(id);
+          }
+          if (closed.length > 0) {
+            this.onStateChange?.();
+          }
+        })
+        .catch(() => {});
+    }, delayMs);
+  }
+
   stopAll(): void {
     this.clearIdleHideTimer();
+    this.clearIdleCloseTimer();
     for (const ctrl of this.activeControllers) {
       ctrl.abort();
     }
@@ -279,6 +308,7 @@ export class ToolRegistry {
     }
 
     this.clearIdleHideTimer();
+    this.clearIdleCloseTimer();
     const controller = new AbortController();
     this.activeControllers.add(controller);
     this.onStateChange?.();
@@ -321,8 +351,16 @@ export class ToolRegistry {
       };
     } finally {
       this.activeControllers.delete(controller);
-      if (this.activeControllers.size === 0 && showVisuals) {
-        this.scheduleIdleHide(settings.indicators.autoHideAfterIdleMs ?? 4000);
+      if (this.activeControllers.size === 0) {
+        if (showVisuals || this.deps.indicators.hasActiveIndicators()) {
+          this.scheduleIdleHide(settings.indicators.autoHideAfterIdleMs ?? 4000);
+        }
+        if (this.deps.tabs.hasAgentCreatedTabs()) {
+          const closeSec = settings.indicators.autoCloseAgentTabsSec ?? 30;
+          if (closeSec > 0) {
+            this.scheduleIdleClose(closeSec * 1000);
+          }
+        }
       }
       this.onStateChange?.();
     }

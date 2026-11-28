@@ -2,6 +2,23 @@ import type { BrowsmeSettings, FrameInfo, TabInfo, WindowInfo } from "@browsme/s
 
 export class TabManager {
   private managedGroupId: number | null = null;
+  private agentCreatedTabIds = new Set<number>();
+
+  markAgentCreated(tabId: number): void {
+    this.agentCreatedTabIds.add(tabId);
+  }
+
+  handleTabRemoved(tabId: number): void {
+    this.agentCreatedTabIds.delete(tabId);
+  }
+
+  hasAgentCreatedTabs(): boolean {
+    return this.agentCreatedTabIds.size > 0;
+  }
+
+  getAgentCreatedTabIds(): number[] {
+    return Array.from(this.agentCreatedTabIds);
+  }
 
   private mapTab(t: chrome.tabs.Tab): TabInfo {
     return {
@@ -156,7 +173,45 @@ export class TabManager {
 
   async closeTabs(tabIds: number[]): Promise<void> {
     if (tabIds.length === 0) return;
+    for (const id of tabIds) {
+      this.agentCreatedTabIds.delete(id);
+    }
     await chrome.tabs.remove(tabIds);
+  }
+
+  async closeAgentCreatedTabs(options: { skipAudible?: boolean } = {}): Promise<number[]> {
+    if (this.agentCreatedTabIds.size === 0) return [];
+    const skipAudible = options.skipAudible !== false;
+    const allTabs = await chrome.tabs.query({});
+    const byId = new Map<number, chrome.tabs.Tab>();
+    const windowTabCounts = new Map<number, number>();
+
+    for (const t of allTabs) {
+      if (t.id !== undefined) {
+        byId.set(t.id, t);
+      }
+      windowTabCounts.set(t.windowId, (windowTabCounts.get(t.windowId) ?? 0) + 1);
+    }
+
+    const toClose: number[] = [];
+    for (const id of Array.from(this.agentCreatedTabIds)) {
+      const tab = byId.get(id);
+      if (!tab) {
+        this.agentCreatedTabIds.delete(id);
+        continue;
+      }
+      if (tab.pinned) continue;
+      if (skipAudible && tab.audible) continue;
+      const winCount = windowTabCounts.get(tab.windowId) ?? 0;
+      if (winCount <= 1) continue;
+      windowTabCounts.set(tab.windowId, winCount - 1);
+      toClose.push(id);
+    }
+
+    if (toClose.length > 0) {
+      await this.closeTabs(toClose);
+    }
+    return toClose;
   }
 
   async activateTab(tabId: number): Promise<TabInfo> {

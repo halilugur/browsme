@@ -502,11 +502,17 @@ function render(): void {
     min: "0",
     value: String(s.indicators.autoDetachDebuggerSec ?? 15)
   });
+  const autoCloseInp = el("input", {
+    type: "number",
+    min: "0",
+    value: String(s.indicators.autoCloseAgentTabsSec ?? 30)
+  });
 
   const saveVisualsBtn = el("button", { class: "primary" }, icon("check", 14), "Save Indicator Settings");
   saveVisualsBtn.addEventListener("click", () => {
     const hideSec = Math.max(0, Number(autoHideInp.value) || 0);
     const detachSec = Math.max(0, Number(autoDetachInp.value) || 0);
+    const closeSec = Math.max(0, Number(autoCloseInp.value) || 0);
     void savePatch({
       indicators: {
         showGlowBorder: glowSw.input.checked,
@@ -515,7 +521,8 @@ function render(): void {
         redactSensitiveFields: redactSw.input.checked,
         playNotificationSound: soundSw.input.checked,
         autoHideAfterIdleMs: hideSec * 1000,
-        autoDetachDebuggerSec: detachSec
+        autoDetachDebuggerSec: detachSec,
+        autoCloseAgentTabsSec: closeSec
       }
     });
   });
@@ -535,7 +542,7 @@ function render(): void {
       "div",
       { class: "card-head" },
       el("h2", {}, icon("eye", 16), "Visual Indicators & Idle Cleanup"),
-      el("p", {}, "Configure on-page overlays and automatic detach behavior when automation finishes.")
+      el("p", {}, "Configure on-page overlays and automatic detach/tab cleanup when automation finishes.")
     ),
     mkToggleRow("Viewport border & status banner", "Highlights active external automation and provides an on-page Stop button.", glowSw.node),
     mkToggleRow("Phantom cursor & click ripples", "Animates cursor travel before clicks and scrolls.", cursorSw.node),
@@ -544,9 +551,10 @@ function render(): void {
     mkToggleRow("Error notification sound", "Plays an alert sound when a background task fails.", soundSw.node),
     el(
       "div",
-      { class: "grid-2" },
-      el("div", { class: "field" }, el("label", {}, "Auto-hide indicators after idle (sec)"), autoHideInp),
-      el("div", { class: "field" }, el("label", {}, "Auto-detach debugger after idle (sec, 0=stay)"), autoDetachInp)
+      { class: "grid-3" },
+      el("div", { class: "field" }, el("label", {}, "Auto-hide indicators (sec)"), autoHideInp),
+      el("div", { class: "field" }, el("label", {}, "Auto-detach debugger (sec, 0=stay)"), autoDetachInp),
+      el("div", { class: "field" }, el("label", {}, "Auto-close agent tabs (sec, 0=stay)"), autoCloseInp)
     ),
     el("div", { class: "row" }, saveVisualsBtn)
   );

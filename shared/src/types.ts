@@ -34,6 +34,7 @@ export interface IndicatorSettings {
   playNotificationSound: boolean;
   autoHideAfterIdleMs: number;
   autoDetachDebuggerSec: number;
+  autoCloseAgentTabsSec: number;
 }
 
 export interface BrowsmeSettings {
@@ -91,7 +92,8 @@ export const DEFAULT_SETTINGS: BrowsmeSettings = {
     redactSensitiveFields: true,
     playNotificationSound: true,
     autoHideAfterIdleMs: 4000,
-    autoDetachDebuggerSec: 15
+    autoDetachDebuggerSec: 15,
+    autoCloseAgentTabsSec: 30
   }
 };
 

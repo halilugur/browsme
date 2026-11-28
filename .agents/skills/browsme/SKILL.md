@@ -61,7 +61,9 @@ node bridge/dist/cli.js <toolName> '{"arg":"value"}'
      - Click by coordinate: `{"tool":"computer","args":{"tabId":123,"action":"left_click","coordinate":[520,340]}}`
      - Wait: `{"tool":"computer","args":{"tabId":123,"action":"wait","duration":1.5}}`
      - Verify visually when needed: `{"tool":"computer","args":{"tabId":123,"action":"screenshot","scale":1}}`
-4. **Stop gracefully when blocked**:
+4. **Always close tabs you opened when finished**:
+   - Call `tabs_close` (`{"tabId":123}` or `{"closeAgentTabs":true}`) as soon as your task completes so leftover automation tabs do not accumulate — **unless** the user explicitly asked to keep the page open to read, watch, or listen to it.
+5. **Stop gracefully when blocked**:
    - If a site requires sign-in, 2FA, payment confirmation, or a CAPTCHA/anti-bot gate, **never attempt to bypass it**. Pause and ask the user to complete that step in Chrome, then continue after they confirm.
 
 ## 4. Available Tool Categories (32 Tools)

@@ -286,12 +286,16 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     name: "tabs_close",
     category: "navigation",
     riskLevel: "write",
-    description: "Close one or more tabs by ID.",
+    description: "Close one or more tabs by ID, or close all agent-created tabs.",
     inputSchema: {
       type: "object",
       properties: {
         tabId: { type: "number", description: "Single tab ID to close." },
-        tabIds: { type: "array", items: { type: "number" }, description: "Multiple tab IDs to close." }
+        tabIds: { type: "array", items: { type: "number" }, description: "Multiple tab IDs to close." },
+        closeAgentTabs: {
+          type: "boolean",
+          description: "Close all non-pinned, non-audible tabs created by the agent in this session."
+        }
       },
       required: []
     }

@@ -115,6 +115,7 @@ chrome.commands?.onCommand?.addListener(async (command) => {
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
   cdp.cleanupTab(tabId);
+  tabs.handleTabRemoved(tabId);
 });
 
 chrome.webNavigation?.onCommitted?.addListener((details) => {
