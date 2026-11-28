@@ -27,6 +27,7 @@ declare global {
   let hiddenForCapture = false;
   let pillPosition: "top" | "bottom" = "top";
   let showGlow = true;
+  let showBanner = false;
   let showCursor = true;
   let showLabels = true;
   let lastCursorPos: { x: number; y: number } | null = null;
@@ -436,7 +437,7 @@ declare global {
       glowEl.appendChild(inner);
       root.appendChild(glowEl);
     }
-    if (!pillEl) {
+    if (!pillEl && showBanner) {
       pillEl = document.createElement("div");
       pillEl.id = "browsme-pill";
       pillEl.dataset.at = pillPosition;
@@ -525,7 +526,7 @@ declare global {
       glowEl.dataset.unseen = cap;
     }
     if (pillEl) {
-      pillEl.style.display = active ? "flex" : "none";
+      pillEl.style.display = active && showBanner ? "flex" : "none";
       pillEl.dataset.unseen = cap;
     }
     if (staticPillEl) {
@@ -548,6 +549,7 @@ declare global {
 
   function showIndicators(opts?: {
     showGlowBorder?: boolean;
+    showStatusBanner?: boolean;
     showPhantomCursor?: boolean;
     showActionLabels?: boolean;
     bannerText?: string;
@@ -555,9 +557,14 @@ declare global {
   }): void {
     if (opts) {
       if (typeof opts.showGlowBorder === "boolean") showGlow = opts.showGlowBorder;
+      if (typeof opts.showStatusBanner === "boolean") showBanner = opts.showStatusBanner;
       if (typeof opts.showPhantomCursor === "boolean") showCursor = opts.showPhantomCursor;
       if (typeof opts.showActionLabels === "boolean") showLabels = opts.showActionLabels;
       if (opts.tabIcon !== undefined) setWantedFavicon(opts.tabIcon);
+    }
+    if (!showBanner && pillEl) {
+      pillEl.remove();
+      pillEl = null;
     }
     active = true;
     hiddenForCapture = false;

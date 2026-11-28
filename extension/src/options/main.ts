@@ -487,6 +487,7 @@ function render(): void {
 
   // 4. Visual Indicators & Idle Cleanup
   const glowSw = makeSwitch(s.indicators.showGlowBorder);
+  const bannerSw = makeSwitch(s.indicators.showStatusBanner ?? false);
   const cursorSw = makeSwitch(s.indicators.showPhantomCursor);
   const labelsSw = makeSwitch(s.indicators.showActionLabels);
   const redactSw = makeSwitch(s.indicators.redactSensitiveFields);
@@ -516,6 +517,7 @@ function render(): void {
     void savePatch({
       indicators: {
         showGlowBorder: glowSw.input.checked,
+        showStatusBanner: bannerSw.input.checked,
         showPhantomCursor: cursorSw.input.checked,
         showActionLabels: labelsSw.input.checked,
         redactSensitiveFields: redactSw.input.checked,
@@ -544,7 +546,8 @@ function render(): void {
       el("h2", {}, icon("eye", 16), "Visual Indicators & Idle Cleanup"),
       el("p", {}, "Configure on-page overlays and automatic detach/tab cleanup when automation finishes.")
     ),
-    mkToggleRow("Viewport border & status banner", "Highlights active external automation and provides an on-page Stop button.", glowSw.node),
+    mkToggleRow("Viewport border glow", "Highlights active external automation around the page edge.", glowSw.node),
+    mkToggleRow("Status banner pill", "Shows a floating top/bottom tool banner with a Stop button (optional).", bannerSw.node),
     mkToggleRow("Phantom cursor & click ripples", "Animates cursor travel before clicks and scrolls.", cursorSw.node),
     mkToggleRow("Floating action labels", "Displays brief action captions near the cursor.", labelsSw.node),
     mkToggleRow("Redact sensitive inputs", "Masks passwords and OTP fields in the accessibility tree.", redactSw.node),

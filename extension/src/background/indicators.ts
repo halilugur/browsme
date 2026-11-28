@@ -48,6 +48,7 @@ export class IndicatorManager {
       type: "SHOW_AGENT_INDICATORS",
       options: {
         showGlowBorder: settings.indicators.showGlowBorder,
+        showStatusBanner: Boolean(settings.indicators.showStatusBanner),
         showPhantomCursor: settings.indicators.showPhantomCursor,
         showActionLabels: settings.indicators.showActionLabels,
         bannerText,
@@ -81,6 +82,7 @@ export class IndicatorManager {
         type: "SHOW_AGENT_INDICATORS",
         options: {
           showGlowBorder: s.indicators.showGlowBorder,
+          showStatusBanner: Boolean(s.indicators.showStatusBanner),
           showPhantomCursor: s.indicators.showPhantomCursor,
           showActionLabels: s.indicators.showActionLabels,
           bannerText: this.lastBannerByTab.get(tabId),

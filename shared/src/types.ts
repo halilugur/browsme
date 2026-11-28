@@ -28,6 +28,7 @@ export interface BridgeSettings {
 
 export interface IndicatorSettings {
   showGlowBorder: boolean;
+  showStatusBanner?: boolean;
   showPhantomCursor: boolean;
   showActionLabels: boolean;
   redactSensitiveFields: boolean;
@@ -87,6 +88,7 @@ export const DEFAULT_SETTINGS: BrowsmeSettings = {
   },
   indicators: {
     showGlowBorder: true,
+    showStatusBanner: false,
     showPhantomCursor: true,
     showActionLabels: true,
     redactSensitiveFields: true,
