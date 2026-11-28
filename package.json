@@ -11,6 +11,7 @@
   ],
   "scripts": {
     "build": "npm run build -w @browsme/shared && npm run build -w @browsme/bridge && npm run build -w @browsme/extension",
+    "package:extension": "npm run build && node extension/scripts/package.mjs",
     "typecheck": "npm run typecheck -w @browsme/shared && npm run typecheck -w @browsme/bridge && npm run typecheck -w @browsme/extension",
     "test": "npm run test -w @browsme/extension",
     "bridge": "node bridge/dist/server.js",

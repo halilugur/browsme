@@ -1,0 +1,133 @@
+name: Release & Chrome Web Store
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_cws:
+        description: "Upload and publish to Chrome Web Store (requires CWS_* secrets)"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  build-and-release:
+    name: Build, Release & Package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify release tag matches manifest.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          MANIFEST_VERSION="$(node -e 'console.log(require("./extension/public/manifest.json").version)')"
+          if [ "$TAG_VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "Tag version ($TAG_VERSION) does not match manifest.json version ($MANIFEST_VERSION)" >&2
+            exit 1
+          fi
+
+      - name: Build workspace libraries
+        run: npm run build -w @browsme/shared && npm run build -w @browsme/bridge
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm run test
+
+      - name: Package Chrome Web Store zip
+        run: npm run package:extension
+
+      - name: Upload release zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: browsme-release-zip
+          path: release/browsme-v*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/browsme-v*.zip \
+            --title "Browsme $GITHUB_REF_NAME" \
+            --generate-notes
+
+  publish-cws:
+    name: Publish to Chrome Web Store
+    needs: build-and-release
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_cws == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download packaged extension zip
+        uses: actions/download-artifact@v4
+        with:
+          name: browsme-release-zip
+          path: dist-artifact
+
+      - name: Upload & publish via Chrome Web Store API
+        env:
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CWS_EXTENSION_ID:-}" ] || [ -z "${CWS_CLIENT_ID:-}" ] || [ -z "${CWS_CLIENT_SECRET:-}" ] || [ -z "${CWS_REFRESH_TOKEN:-}" ]; then
+            echo "Chrome Web Store secrets (CWS_EXTENSION_ID, CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN) are not configured. Skipping automated CWS upload."
+            exit 0
+          fi
+
+          ZIP_FILE="$(find dist-artifact -maxdepth 1 -name 'browsme-v*.zip' | head -n 1)"
+          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "Packaged zip file not found in dist-artifact." >&2
+            exit 1
+          fi
+
+          ACCESS_TOKEN="$(curl -sSf -X POST https://oauth2.googleapis.com/token \
+            -d "client_id=${CWS_CLIENT_ID}" \
+            -d "client_secret=${CWS_CLIENT_SECRET}" \
+            -d "refresh_token=${CWS_REFRESH_TOKEN}" \
+            -d "grant_type=refresh_token" \
+            | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if(!d.access_token) process.exit(1); process.stdout.write(d.access_token);')"
+
+          UPLOAD_RESP="$(curl -sSf -X PUT \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -T "$ZIP_FILE" \
+            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CWS_EXTENSION_ID}")"
+          echo "CWS Upload Response: $UPLOAD_RESP"
+
+          UPLOAD_STATE="$(printf '%s' "$UPLOAD_RESP" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); process.stdout.write(d.uploadState || "");')"
+          if [ "$UPLOAD_STATE" = "FAILURE" ]; then
+            echo "Chrome Web Store upload failed." >&2
+            exit 1
+          fi
+
+          PUBLISH_RESP="$(curl -sSf -X POST \
+            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+            -H "x-goog-api-version: 2" \
+            -H "Content-Length: 0" \
+            "https://www.googleapis.com/chromewebstore/v1.1/items/${CWS_EXTENSION_ID}/publish")"
+          echo "CWS Publish Response: $PUBLISH_RESP"

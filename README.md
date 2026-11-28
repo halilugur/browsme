@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/halilugur/browsme/actions/workflows/ci.yml"><img src="https://github.com/halilugur/browsme/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-00D8E8.svg" alt="License: Apache-2.0" /></a>
   <img src="https://img.shields.io/badge/Chrome-MV3%20(116%2B)-171614.svg" alt="Chrome MV3 116+" />
   <img src="https://img.shields.io/badge/TypeScript-5.7-171614.svg" alt="TypeScript 5.7" />
@@ -202,18 +203,18 @@ Both Native Messaging (`stdin`/`stdout` 32-bit little-endian framing) and WebSoc
 | `alarms`, `notifications` | Executes user-scheduled shortcuts and optionally notifies on completion or permission prompts. |
 | `offscreen` | Renders multi-frame animated GIF recordings with action overlays in an isolated MV3 offscreen document. |
 | `nativeMessaging` | Communicates locally over `stdio` with the `com.browsme.host` bridge process for CLI and MCP integrations. |
-| `downloads`, `cookies`, `history`, `bookmarks`, `favicon` | Exposes explicit user/agent tools (`downloads_manage`, `cookies_manage`, `history_search`, `bookmarks_manage`) and tab favicon state indicators. |
-| `contextMenus` | Provides quick access actions from Chrome's context menu. |
+| `downloads`, `cookies`, `history`, `bookmarks` | Exposes explicit user/agent tools (`downloads_manage`, `cookies_manage`, `history_search`, `bookmarks_manage`). |
 | `<all_urls>` host permission | Allows automation, DOM inspection, and visual indicators on user-selected websites, subject to configured allow/block patterns and per-domain approval rules. |
+
+Full privacy details and Chrome Web Store submission notes: [`PRIVACY.md`](./PRIVACY.md) · [`docs/CHROME_WEB_STORE.md`](./docs/CHROME_WEB_STORE.md).
 
 ## Packaging for Chrome Web Store
 
 ```bash
-npm run build
-cd extension/dist && zip -r ../../browsme-extension.zip .
+npm run package:extension
 ```
 
-Upload `browsme-extension.zip` to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
+This validates `extension/dist/manifest.json` and writes `release/browsme-v<version>.zip` ready for upload to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole). See [`docs/CHROME_WEB_STORE.md`](./docs/CHROME_WEB_STORE.md) for the complete Store listing copy, permission justifications, and GitHub Actions auto-publish (`release.yml`) setup.
 
 ## Development & Testing
 

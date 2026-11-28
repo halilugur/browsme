@@ -42,9 +42,7 @@
     "downloads",
     "cookies",
     "history",
-    "bookmarks",
-    "contextMenus",
-    "favicon"
+    "bookmarks"
   ],
   "host_permissions": [
     "<all_urls>"
