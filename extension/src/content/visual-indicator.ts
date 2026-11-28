@@ -37,8 +37,32 @@ declare global {
 
   // Silent AudioContext prevents Chrome from aggressively throttling background tabs
   let silentAudioCtx: AudioContext | null = null;
+  let silentAudioGestureBound = false;
+
+  function hasUserActivation(): boolean {
+    const nav = navigator as Navigator & {
+      userActivation?: { hasBeenActive?: boolean };
+    };
+    return Boolean(nav.userActivation?.hasBeenActive);
+  }
+
   function startSilentAudio(): void {
     try {
+      if (!hasUserActivation()) {
+        if (!silentAudioGestureBound) {
+          silentAudioGestureBound = true;
+          const onGesture = () => {
+            silentAudioGestureBound = false;
+            document.removeEventListener("pointerdown", onGesture, { capture: true });
+            document.removeEventListener("keydown", onGesture, { capture: true });
+            if (active) startSilentAudio();
+          };
+          document.addEventListener("pointerdown", onGesture, { capture: true });
+          document.addEventListener("keydown", onGesture, { capture: true });
+        }
+        return;
+      }
+
       if (!silentAudioCtx) {
         const Ctor =
           window.AudioContext ||
@@ -50,15 +74,10 @@ declare global {
         const src = silentAudioCtx.createConstantSource();
         src.connect(gain);
         src.start();
-        document.addEventListener(
-          "pointerdown",
-          () => {
-            if (active) silentAudioCtx?.resume().catch(() => {});
-          },
-          { capture: true }
-        );
       }
-      silentAudioCtx.resume().catch(() => {});
+      if (silentAudioCtx.state === "suspended") {
+        silentAudioCtx.resume().catch(() => {});
+      }
     } catch {
       // AudioContext unavailable
     }
@@ -66,7 +85,9 @@ declare global {
 
   function suspendSilentAudio(): void {
     try {
-      silentAudioCtx?.suspend().catch(() => {});
+      if (silentAudioCtx && silentAudioCtx.state === "running") {
+        silentAudioCtx.suspend().catch(() => {});
+      }
     } catch {
       // Ignore
     }
