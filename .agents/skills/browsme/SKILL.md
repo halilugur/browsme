@@ -1,0 +1,75 @@
+---
+name: browsme
+description: >-
+  Control the user's own logged-in Chrome browser locally via the Browsme MV3
+  extension and Native Messaging bridge (http://127.0.0.1:9229 / browsme CLI /
+  browsme-mcp). Use proactively whenever the user asks to open a site, act in
+  their authenticated web accounts (GitHub, Gmail, YouTube, cloud consoles,
+  dashboards), inspect pages, capture screenshots/GIFs/PDFs, or test UI in
+  their real browser instead of launching a fresh unauthenticated browser.
+license: Apache-2.0
+---
+
+# Browsme — Live Chrome Automation Skill
+
+Use Browsme when you need to control **the user's active Google Chrome browser**
+(preserving their signed-in sessions, cookies, tabs, and extensions) instead of
+spawning an isolated headless/sandbox browser.
+
+## 1. Check Availability First
+
+Before automating, verify that the local Browsme bridge (`http://127.0.0.1:9229`)
+is reachable and connected to the Chrome extension:
+
+```bash
+curl -s http://127.0.0.1:9229/api/status
+```
+
+Expect `"connected": true` and `"transport": "native"` (or `"websocket"`). If
+unreachable or `"connected": false`, ask the user to reload Browsme in
+`chrome://extensions` or click **Native** in the Browsme Side Panel.
+
+## 2. How to Call Browsme Tools
+
+Every tool accepts JSON arguments over the local HTTP API or via the `browsme` CLI:
+
+```bash
+# HTTP API (recommended for scripts/curl)
+curl -s -X POST http://127.0.0.1:9229/api/tool \
+  -H "Content-Type: application/json" \
+  -d '{"tool":"read_page","args":{"tabId":123,"filter":"interactive"}}'
+
+# Workspace CLI (inside a Browsme checkout)
+node bridge/dist/cli.js <toolName> '{"arg":"value"}'
+```
+
+## 3. Recommended Automation Loop
+
+1. **Create your own tab in the `Browsme` tab group** so the user's personal tabs remain untouched (unless the user explicitly asks to inspect their current active tab):
+   ```json
+   {"tool":"tabs_create","args":{"url":"https://example.com","active":true}}
+   ```
+2. **Wait briefly & inspect interactive elements** (`read_page` returns stable `ref_N` handles and viewport coordinates):
+   ```json
+   {"tool":"read_page","args":{"tabId":123,"filter":"interactive"}}
+   ```
+   Use `find` (`{"tool":"find","args":{"tabId":123,"query":"Create repository"}}`) when looking for a specific button/input, or `get_page_text` to read prose.
+3. **Interact reliably**:
+   - Fill React/Vue inputs with `form_input`: `{"tool":"form_input","args":{"tabId":123,"ref":"ref_5","value":"my-value"}}`
+   - Click, type, press keys, scroll, wait, or screenshot with `computer`:
+     - Click by ref: `{"tool":"computer","args":{"tabId":123,"action":"left_click","ref":"ref_8"}}`
+     - Click by coordinate: `{"tool":"computer","args":{"tabId":123,"action":"left_click","coordinate":[520,340]}}`
+     - Wait: `{"tool":"computer","args":{"tabId":123,"action":"wait","duration":1.5}}`
+     - Verify visually when needed: `{"tool":"computer","args":{"tabId":123,"action":"screenshot","scale":1}}`
+4. **Stop gracefully when blocked**:
+   - If a site requires sign-in, 2FA, payment confirmation, or a CAPTCHA/anti-bot gate, **never attempt to bypass it**. Pause and ask the user to complete that step in Chrome, then continue after they confirm.
+
+## 4. Available Tool Categories (32 Tools)
+
+- **Interaction:** `computer`, `browser_batch`
+- **DOM & JS:** `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`
+- **Navigation & Tabs:** `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `list_frames`
+- **Diagnostics:** `read_console_messages`, `read_network_requests`, `handle_dialog`
+- **Media & Files:** `gif_creator`, `file_upload`, `upload_image`, `page_pdf`
+- **Browser Data:** `cookies_manage`, `storage_manage`, `downloads_manage`, `history_search`, `bookmarks_manage`
+- **Workflows & Scheduling:** `workflow_recorder`, `shortcuts_list`, `shortcuts_execute`, `shortcuts_save`, `shortcuts_delete`

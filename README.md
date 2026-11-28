@@ -1,0 +1,229 @@
+<p align="center">
+  <img src="./extension/public/icons/icon.svg" alt="Browsme logo" width="84" height="84" />
+</p>
+
+<h1 align="center">Browsme</h1>
+
+<p align="center">
+  Local-first Chrome MV3 browser automation extension, Native Messaging bridge, CLI, and MCP server — zero cloud dependencies.
+</p>
+
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-E06D3B.svg" alt="License: Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/Chrome-MV3%20(116%2B)-171614.svg" alt="Chrome MV3 116+" />
+  <img src="https://img.shields.io/badge/TypeScript-5.7-171614.svg" alt="TypeScript 5.7" />
+  <img src="https://img.shields.io/badge/Tools-32-171614.svg" alt="32 Tools" />
+</p>
+
+---
+
+Browsme gives AI agents, MCP clients, CLI scripts, and human operators full local control over Chromium browsers through Chrome DevTools Protocol (CDP), Accessibility Tree inspection, DOM automation, workflow recording, scheduled shortcuts, and animated GIF capture — all running strictly on your machine.
+
+## Key Features
+
+- **Native-Host-First Architecture:** Chrome spawns `com.browsme.host` over `stdio`, and the Native Host embeds the local HTTP/CLI/MCP bridge at `http://127.0.0.1:9229` automatically — no separate background daemon required.
+- **Optional WebSocket & Hybrid Modes:** Switch between **Native Host** (default), **WebSocket** (for remote/Docker/VM setups), or **Both** directly in Options.
+- **32 Local Automation Tools:** Full mouse/keyboard input (including Unicode & macOS text editing chords), multi-step batching, cross-frame accessibility refs, semantic element search, JS execution with top-level `await`, console/network diagnostics, browser storage/cookies/downloads, PDF export, and GIF recording.
+- **Safety & Permission Guardrails:** Supports `autonomous`, `confirm_sensitive`, and `ask_per_domain` approval modes with visual crosshair target previews, wildcard allow/block URL patterns, and sensitive parameter redaction in network logs.
+- **Live Indicators & Auto Tab Grouping:** Highlights automated tabs with an in-page focus border, phantom cursor, and dedicated `Browsme` tab group so automated tabs stay separated from your personal tabs.
+- **Live Workflow Recorder & Calendar Schedules:** Record real clicks, typing (passwords masked as `{{password}}`), selects, keys, and navigations into reusable shortcuts scheduled via `chrome.alarms` (`interval`, `once`, `daily`, `weekly`, `monthly`, `annually`).
+
+## Architecture
+
+```text
+  MCP Client / CLI / Local Script
+               │
+               ▼  HTTP (http://127.0.0.1:9229)
+  ┌─────────────────────────────────────────┐
+  │     Native Host (com.browsme.host)      │  ◄── Default: spawned automatically by Chrome
+  │   Embedded BrowsmeBridgeServer (stdio)  │
+  └─────────────────────────────────────────┘
+               ▲
+               │  Chrome Native Messaging (32-bit length-prefixed JSON over stdio)
+               ▼
+  ┌─────────────────────────────────────────┐
+  │     Browsme Chrome MV3 Extension        │
+  │  Side Panel · Options · Service Worker  │
+  │  CDP Engine · Permissions · Shortcuts   │
+  └─────────────────────────────────────────┘
+               ▲
+               │  Optional WebSocket (ws://127.0.0.1:9229/browsme)
+               ▼
+  Standalone Bridge Daemon (for Docker/remote use)
+```
+
+## Workspace Structure
+
+```text
+browsme/
+├── package.json        # npm workspaces root scripts
+├── tsconfig.base.json  # shared strict TypeScript config
+├── LICENSE             # Apache License 2.0
+├── shared/             # @browsme/shared — types, wire protocol, 32 tool schemas, scheduling, workflow compiler, matching
+├── bridge/             # @browsme/bridge — Native Host (embedded HTTP bridge), optional WS daemon, CLI & MCP server
+└── extension/          # @browsme/extension — Chrome MV3 service worker, CDP engine, content scripts, Side Panel, Options, tests
+```
+
+## Installation & Quick Start
+
+### Option A — Chrome Web Store + Local Bridge (Recommended for Users)
+
+1. Install **Browsme** from the Chrome Web Store (coming soon) and copy its Extension ID from `chrome://extensions`.
+2. Build the local bridge & register the Chrome Native Messaging host (requires Node.js 20+ on macOS or Linux):
+   ```bash
+   git clone https://github.com/halilugur/browsme.git
+   cd browsme
+   npm install
+   npm run build -w @browsme/shared && npm run build -w @browsme/bridge
+   node bridge/dist/installNativeHost.js --extension-id <CHROME_EXTENSION_ID>
+   ```
+3. Reload the extension in `chrome://extensions` (or open the Side Panel and click the **Native** pill). Chrome will launch `com.browsme.host` automatically and expose `http://127.0.0.1:9229`.
+
+### Option B — Load Unpacked from Source (Developers)
+
+1. Install dependencies and build all workspaces:
+   ```bash
+   npm install
+   npm run build
+   ```
+2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `extension/dist`.
+3. Install the Native Messaging host manifest (automatically computes the unpacked extension ID for `extension/dist`):
+   ```bash
+   npm run install-native-host
+   ```
+4. Reload **Browsme** in `chrome://extensions` and press `Cmd+E` (`Ctrl+E` on Windows/Linux) to open the Side Panel.
+
+## CLI & MCP Usage
+
+### CLI
+
+Once the Native Host is connected (or the standalone WebSocket daemon is running):
+
+```bash
+# Check bridge status & connected extension metadata
+npm run browsme -- status
+
+# List all 32 registered tools
+npm run browsme -- tools
+
+# Inspect interactive elements on the active tab
+npm run browsme -- read_page '{"filter":"interactive"}'
+
+# Capture a screenshot to disk
+npm run browsme -- computer '{"action":"screenshot","scale":1}' --out shot.png
+```
+
+Environment variables:
+- `BROWSME_BRIDGE_URL` (default `http://127.0.0.1:9229`)
+- `BROWSME_TOKEN` (optional Bearer token for WebSocket/HTTP auth)
+
+### MCP Server (`browsme-mcp`)
+
+Add Browsme to your MCP client configuration (stdio transport):
+
+```json
+{
+  "mcpServers": {
+    "browsme": {
+      "command": "node",
+      "args": ["/absolute/path/to/browsme/bridge/dist/mcp.js"]
+    }
+  }
+}
+```
+
+### Agent Skill (`SKILL.md`)
+
+A ready-to-use agent skill is included at [`.agents/skills/browsme/SKILL.md`](./.agents/skills/browsme/SKILL.md) so AI coding agents know when and how to drive your real Chrome browser over `http://127.0.0.1:9229`:
+
+```bash
+mkdir -p ~/.gemini/config/skills
+ln -sfn "$(pwd)/.agents/skills/browsme" ~/.gemini/config/skills/browsme
+```
+
+### Wire Protocol (`v1.0`)
+
+Both Native Messaging (`stdin`/`stdout` 32-bit little-endian framing) and WebSocket share the same JSON envelope:
+
+- Extension handshake:
+  ```json
+  {
+    "type": "hello",
+    "protocolVersion": "1.0",
+    "client": "browsme-extension",
+    "extensionVersion": "1.0.0",
+    "tools": []
+  }
+  ```
+- Incoming tool request:
+  ```json
+  {
+    "type": "tool_request",
+    "id": "req-1",
+    "tool": "read_page",
+    "args": { "filter": "interactive" }
+  }
+  ```
+- Tool response:
+  ```json
+  {
+    "type": "tool_response",
+    "id": "req-1",
+    "tool": "read_page",
+    "result": { "success": true, "output": "..." }
+  }
+  ```
+
+## All 32 Automation Tools
+
+| Category | Tools | Highlights |
+| :--- | :--- | :--- |
+| **Interaction** | `computer`, `browser_batch` | Click/drag/hover/scroll, `viewport` & `screenshot` coordinate spaces, Unicode typing via `Input.insertText`, key chords & Mac editing commands, up to 50 batched actions |
+| **DOM & JS** | `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool` | A11y tree with `WeakRef` refs, cross-frame semantic/role search, React/Vue-safe inputs, CDP REPL with top-level `await` & iframe `MAIN` world |
+| **Navigation & Tabs** | `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `list_frames` | Auto-grouping into `Browsme` tab group, `beforeunload` policy handling, child frame discovery |
+| **Diagnostics** | `read_console_messages`, `read_network_requests`, `handle_dialog` | Console & network capture with automatic sensitive query param redaction, JS dialog control |
+| **Media & Files** | `gif_creator`, `file_upload`, `upload_image`, `page_pdf` | Offscreen canvas action-overlay GIF export (`gif.js`), CDP file uploads, `Page.printToPDF` |
+| **Browser Data** | `cookies_manage`, `storage_manage`, `downloads_manage`, `history_search`, `bookmarks_manage` | Full local cookie, `localStorage`/`sessionStorage`, download, history, and bookmark management |
+| **Workflows & Shortcuts** | `workflow_recorder`, `shortcuts_list`, `shortcuts_execute`, `shortcuts_save`, `shortcuts_delete` | Live event recording with password masking (`{{password}}`) and calendar scheduling via `chrome.alarms` |
+
+## Privacy, Security & Permissions
+
+**Zero Telemetry / Local-Only:** Browsme does **not** include analytics, tracking, ads, or remote servers. All DOM inspection, screenshots, recordings, settings, and execution logs remain strictly inside your browser and your local machine (`127.0.0.1` loopback / local Native Messaging `stdio`).
+
+### Chrome Extension Permissions Justification (for Chrome Web Store Review)
+
+| Permission | Purpose |
+| :--- | :--- |
+| `sidePanel` | Displays Browsme's primary Side Panel UI for manual tool control, inspection, workflows, and approval prompts. |
+| `storage`, `unlimitedStorage` | Stores user preferences, trusted domains, saved workflows/shortcuts, and temporary captured screenshots/GIF frames locally. |
+| `activeTab`, `tabs`, `tabGroups` | Inspects, switches, creates, closes, and organizes automated tabs into a dedicated `Browsme` tab group. |
+| `scripting`, `webNavigation` | Injects content scripts for accessibility refs, visual automation indicators, live workflow recording, and navigation tracking. |
+| `debugger` | Powers precise mouse/keyboard synthesis, console/network diagnostics, JS evaluation, and PDF printing via Chrome DevTools Protocol (`chrome.debugger`). |
+| `alarms`, `notifications` | Executes user-scheduled shortcuts and optionally notifies on completion or permission prompts. |
+| `offscreen` | Renders multi-frame animated GIF recordings with action overlays in an isolated MV3 offscreen document. |
+| `nativeMessaging` | Communicates locally over `stdio` with the `com.browsme.host` bridge process for CLI and MCP integrations. |
+| `downloads`, `cookies`, `history`, `bookmarks`, `favicon` | Exposes explicit user/agent tools (`downloads_manage`, `cookies_manage`, `history_search`, `bookmarks_manage`) and tab favicon state indicators. |
+| `contextMenus` | Provides quick access actions from Chrome's context menu. |
+| `<all_urls>` host permission | Allows automation, DOM inspection, and visual indicators on user-selected websites, subject to configured allow/block patterns and per-domain approval rules. |
+
+## Packaging for Chrome Web Store
+
+```bash
+npm run build
+cd extension/dist && zip -r ../../browsme-extension.zip .
+```
+
+Upload `browsme-extension.zip` to the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole).
+
+## Development & Testing
+
+```bash
+npm run typecheck   # Strict TypeScript checks across shared, bridge, extension
+npm run test        # Vitest integration & unit test suite (9 files, 35 tests)
+npm run build       # Builds @browsme/shared, @browsme/bridge, and @browsme/extension
+```
+
+## Third-Party Notices & License
+
+- Licensed under the **[Apache License, Version 2.0](./LICENSE)**.
+- Bundles [`gif.js` (`0.2.0`)](https://github.com/jnordberg/gif.js) (`extension/public/gif.js` and `extension/public/gif.worker.js`), copyright Johan Nordberg, licensed under the MIT License.

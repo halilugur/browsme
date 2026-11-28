@@ -1,0 +1,627 @@
+import {
+  formatScheduleSummary,
+  type AccessScope,
+  type BridgeTransportMode,
+  type BrowsmeSettings,
+  type ExtensionStateSnapshot,
+  type PermissionMode
+} from "@browsme/shared";
+import { brandLogoSvg, icon } from "../ui/icons.js";
+
+let snapshot: ExtensionStateSnapshot | null = null;
+let saveNotice = "";
+let copiedSnippet = false;
+
+const GROUP_COLOR_HEX: Record<BrowsmeSettings["defaultGroupColor"], string> = {
+  grey: "#64748b",
+  blue: "#3b82f6",
+  red: "#ef4444",
+  yellow: "#eab308",
+  green: "#22c55e",
+  pink: "#ec4899",
+  purple: "#a855f7",
+  cyan: "#06b6d4",
+  orange: "#f97316"
+};
+
+function sendMsg<T = unknown>(msg: Record<string, unknown>): Promise<T> {
+  return chrome.runtime.sendMessage(msg);
+}
+
+async function load(): Promise<void> {
+  snapshot = await sendMsg<ExtensionStateSnapshot>({ type: "GET_STATE" });
+  render();
+}
+
+async function savePatch(patch: Partial<BrowsmeSettings>): Promise<void> {
+  await sendMsg({ type: "UPDATE_SETTINGS", settings: patch });
+  saveNotice = "Settings saved";
+  await load();
+  setTimeout(() => {
+    saveNotice = "";
+    render();
+  }, 2200);
+}
+
+function parseLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string> = {},
+  ...children: Array<Node | string>
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else node.setAttribute(k, v);
+  }
+  for (const ch of children) {
+    node.append(typeof ch === "string" ? document.createTextNode(ch) : ch);
+  }
+  return node;
+}
+
+function makeSwitch(checked: boolean, onChange?: (val: boolean) => void): {
+  input: HTMLInputElement;
+  node: HTMLLabelElement;
+} {
+  const input = el("input", { type: "checkbox" });
+  input.checked = checked;
+  if (onChange) {
+    input.addEventListener("change", () => onChange(input.checked));
+  }
+  const node = el("label", { class: "switch" }, input, el("span", { class: "switch-track" }));
+  return { input, node };
+}
+
+function render(): void {
+  const app = document.getElementById("app");
+  if (!app || !snapshot) return;
+
+  const s = snapshot.settings;
+  const transportMode = s.bridge.transportMode ?? "native";
+  const wsState = snapshot.bridgeStatus.websocket.state;
+  const nativeState = snapshot.bridgeStatus.native.state;
+  const nativeHttpUrl = snapshot.bridgeStatus.native.httpUrl;
+  const wsOff = transportMode === "native" && wsState === "disconnected";
+  const version = chrome.runtime?.getManifest?.()?.version ?? "1.0.0";
+
+  // Left Sidebar
+  const sidebar = el(
+    "aside",
+    { class: "sidebar" },
+    el(
+      "div",
+      { class: "brand-block" },
+      brandLogoSvg(36),
+      el(
+        "div",
+        {},
+        el("h1", { class: "brand-title" }, "Browsme"),
+        el("div", { class: "brand-sub" }, `v${version} · Browser Runtime`)
+      )
+    ),
+    el(
+      "nav",
+      { class: "side-nav" },
+      el("a", { href: "#sec-scope" }, icon("tabs", 15), "Access & Tabs"),
+      el("a", { href: "#sec-permissions" }, icon("shield", 15), "Permissions"),
+      el("a", { href: "#sec-bridge" }, icon("bridge", 15), "Bridge & MCP"),
+      el("a", { href: "#sec-indicators" }, icon("eye", 15), "Indicators & Idle"),
+      el("a", { href: "#sec-backup" }, icon("clock", 15), "Schedules & Backup")
+    ),
+    el(
+      "div",
+      { class: "side-status-card" },
+      el(
+        "div",
+        { class: "status-line" },
+        el("span", { class: "muted" }, "Native Host"),
+        el(
+          "span",
+          { class: "status-tag" },
+          el("span", { class: `dot ${nativeState === "connected" ? "ok" : nativeState === "unavailable" || nativeState === "error" ? "err" : ""}` }),
+          nativeState
+        )
+      ),
+      ...(nativeHttpUrl
+        ? [el("div", { class: "muted mono", style: "font-size:10.5px;" }, nativeHttpUrl)]
+        : []),
+      el(
+        "div",
+        { class: "status-line" },
+        el("span", { class: "muted" }, "WebSocket"),
+        el(
+          "span",
+          { class: `status-tag${wsOff ? " muted" : ""}` },
+          el("span", { class: `dot ${wsOff ? "" : wsState === "connected" ? "ok" : wsState === "error" ? "err" : ""}` }),
+          wsOff ? "off" : wsState
+        )
+      )
+    )
+  );
+
+  // 1. Access & Tabs
+  let selectedScope: AccessScope = s.accessScope;
+  let selectedColor: BrowsmeSettings["defaultGroupColor"] = s.defaultGroupColor;
+
+  const scopeCardsWrap = el("div", { class: "grid-2" });
+  const renderScopeCards = () => {
+    scopeCardsWrap.replaceChildren(
+      ...([
+        ["all_tabs", "All Open Windows & Tabs", "Full browser access while separating Browsme tabs into a group."],
+        ["tab_group", "Isolated Tab Group Only", "Restricts Browsme strictly to tabs inside its managed group."]
+      ] as const).map(([val, title, desc]) => {
+        const card = el(
+          "div",
+          { class: "radio-card", "data-selected": String(selectedScope === val) },
+          el("div", { class: "radio-card-title" }, title, selectedScope === val ? icon("check", 14) : ""),
+          el("div", { class: "radio-card-desc" }, desc)
+        );
+        card.addEventListener("click", () => {
+          selectedScope = val;
+          renderScopeCards();
+        });
+        return card;
+      })
+    );
+  };
+  renderScopeCards();
+
+  const autoGroupSwitch = makeSwitch(s.autoGroupNewTabs);
+  const groupTitle = el("input", { type: "text", value: s.defaultGroupTitle });
+
+  const swatchRow = el("div", { class: "swatch-row" });
+  const renderSwatches = () => {
+    swatchRow.replaceChildren(
+      ...(Object.keys(GROUP_COLOR_HEX) as Array<BrowsmeSettings["defaultGroupColor"]>).map((col) => {
+        const btn = el("button", {
+          type: "button",
+          class: "swatch",
+          title: col,
+          "data-selected": String(selectedColor === col),
+          style: `background:${GROUP_COLOR_HEX[col]};`
+        });
+        btn.addEventListener("click", () => {
+          selectedColor = col;
+          renderSwatches();
+        });
+        return btn;
+      })
+    );
+  };
+  renderSwatches();
+
+  const saveScopeBtn = el("button", { class: "primary" }, icon("check", 14), "Save Access Settings");
+  saveScopeBtn.addEventListener("click", () => {
+    void savePatch({
+      accessScope: selectedScope,
+      autoGroupNewTabs: autoGroupSwitch.input.checked,
+      defaultGroupTitle: groupTitle.value.trim() || "Browsme",
+      defaultGroupColor: selectedColor
+    });
+  });
+
+  const scopeCard = el(
+    "section",
+    { class: "card", id: "sec-scope" },
+    el(
+      "div",
+      { class: "card-head" },
+      el("h2", {}, icon("tabs", 16), "Access & Tab Grouping"),
+      el("p", {}, "Control which tabs Browsme can reach and how newly opened tabs are organized.")
+    ),
+    scopeCardsWrap,
+    el(
+      "label",
+      { class: "toggle-item" },
+      el(
+        "div",
+        { class: "toggle-label" },
+        el("strong", {}, "Auto-group Browsme tabs"),
+        el("span", {}, "Place newly opened tabs and popups into a dedicated colored tab group.")
+      ),
+      autoGroupSwitch.node
+    ),
+    el(
+      "div",
+      { class: "grid-2" },
+      el("div", { class: "field" }, el("label", {}, "Group Title"), groupTitle),
+      el("div", { class: "field" }, el("label", {}, "Group Color"), swatchRow)
+    ),
+    el("div", { class: "row" }, saveScopeBtn)
+  );
+
+  // 2. Permissions & Domain Rules
+  let selectedPermMode: PermissionMode = s.permissionMode;
+  const permCardsWrap = el("div", { class: "grid-3" });
+  const renderPermCards = () => {
+    permCardsWrap.replaceChildren(
+      ...([
+        ["autonomous", "Autonomous", "Runs all tools immediately except blocked URLs."],
+        ["confirm_sensitive", "Confirm Sensitive", "Prompts before JS eval, uploads, cookies, storage, or dialogs."],
+        ["ask_per_domain", "Ask Per Domain", "Prompts once per domain until trusted."]
+      ] as const).map(([val, title, desc]) => {
+        const card = el(
+          "div",
+          { class: "radio-card", "data-selected": String(selectedPermMode === val) },
+          el("div", { class: "radio-card-title" }, title, selectedPermMode === val ? icon("check", 14) : ""),
+          el("div", { class: "radio-card-desc" }, desc)
+        );
+        card.addEventListener("click", () => {
+          selectedPermMode = val;
+          renderPermCards();
+        });
+        return card;
+      })
+    );
+  };
+  renderPermCards();
+
+  const blockedTa = el("textarea", {
+    rows: "4",
+    placeholder: "bank.example.com/*\n*.internal.corp/admin/*"
+  });
+  blockedTa.value = s.blockedUrlPatterns.join("\n");
+
+  const allowedTa = el("textarea", {
+    rows: "4",
+    placeholder: "localhost/*\n127.0.0.1/*"
+  });
+  allowedTa.value = s.allowedUrlPatterns.join("\n");
+
+  const savePermBtn = el("button", { class: "primary" }, icon("check", 14), "Save Permissions");
+  savePermBtn.addEventListener("click", () => {
+    void savePatch({
+      permissionMode: selectedPermMode,
+      blockedUrlPatterns: parseLines(blockedTa.value),
+      allowedUrlPatterns: parseLines(allowedTa.value)
+    });
+  });
+
+  const clearGrantsBtn = el(
+    "button",
+    {},
+    icon("trash", 13),
+    `Clear Trusted Domains (${snapshot.grantedDomains.length})`
+  );
+  clearGrantsBtn.addEventListener("click", async () => {
+    await sendMsg({ type: "CLEAR_DOMAIN_GRANTS" });
+    await load();
+  });
+
+  const permCard = el(
+    "section",
+    { class: "card", id: "sec-permissions" },
+    el(
+      "div",
+      { class: "card-head" },
+      el("h2", {}, icon("shield", 16), "Permissions & URL Guardrails"),
+      el("p", {}, "Define approval prompts and wildcard host rules.")
+    ),
+    permCardsWrap,
+    el(
+      "div",
+      { class: "grid-2" },
+      el("div", { class: "field" }, el("label", {}, "Blocked URL Patterns"), blockedTa),
+      el("div", { class: "field" }, el("label", {}, "Always Allowed Patterns"), allowedTa)
+    ),
+    el("div", { class: "row" }, savePermBtn, clearGrantsBtn)
+  );
+
+  // 3. External Bridge & Native Messaging
+  let selectedTransport: BridgeTransportMode = s.bridge.transportMode ?? "native";
+  const wsUrlInp = el("input", { type: "text", value: s.bridge.wsUrl });
+  const wsTokenInp = el("input", {
+    type: "password",
+    value: s.bridge.authToken,
+    placeholder: "Optional token"
+  });
+  const autoConnSwitch = makeSwitch(s.bridge.autoConnect);
+  const nativeHostInp = el("input", { type: "text", value: s.bridge.nativeHostName });
+
+  const saveBridgeBtn = el("button", { class: "primary" }, icon("check", 14), "Save Bridge");
+  saveBridgeBtn.addEventListener("click", () => {
+    void savePatch({
+      bridge: {
+        transportMode: selectedTransport,
+        wsUrl: wsUrlInp.value.trim() || "ws://127.0.0.1:9229/browsme",
+        authToken: wsTokenInp.value,
+        autoConnect: autoConnSwitch.input.checked,
+        nativeHostName: nativeHostInp.value.trim() || "com.browsme.host"
+      }
+    });
+  });
+
+  const connectBtn = el(
+    "button",
+    {},
+    icon("bridge", 13),
+    wsState === "connected" ? "Disconnect WebSocket" : "Connect WebSocket"
+  );
+  connectBtn.addEventListener("click", async () => {
+    await sendMsg({
+      type: wsState === "connected" ? "BRIDGE_DISCONNECT" : "BRIDGE_CONNECT"
+    });
+    await load();
+  });
+
+  const pingNativeBtn = el("button", {}, icon("refresh", 13), "Ping Native Host");
+  pingNativeBtn.addEventListener("click", async () => {
+    await sendMsg({ type: "NATIVE_PING" });
+    await load();
+  });
+
+  const transportCardsWrap = el("div", { class: "grid-3" });
+  const bridgeDetailsWrap = el("div", { style: "display:flex;flex-direction:column;gap:12px;" });
+  const bridgeActionsWrap = el("div", { class: "row" });
+
+  const renderBridgeTransportUi = () => {
+    transportCardsWrap.replaceChildren(
+      ...([
+        ["native", "Native Host", "Recommended. Embedded HTTP/CLI/MCP bridge on 127.0.0.1:9229 via Chrome stdio."],
+        ["websocket", "WebSocket", "Remote / Docker / standalone bridge daemon mode without Native Host."],
+        ["both", "Both", "Run Native Host stdio alongside a standalone WebSocket connection."]
+      ] as Array<[BridgeTransportMode, string, string]>).map(([val, title, desc]) => {
+        const card = el(
+          "label",
+          { class: "radio-card", "data-selected": String(selectedTransport === val) },
+          el("input", { type: "radio", name: "bridge-transport", value: val }),
+          el("span", { class: "radio-card-title" }, title, selectedTransport === val ? icon("check", 13) : ""),
+          el("span", { class: "radio-card-desc" }, desc)
+        );
+        card.addEventListener("click", () => {
+          selectedTransport = val;
+          renderBridgeTransportUi();
+        });
+        return card;
+      })
+    );
+
+    const detailNodes: HTMLElement[] = [];
+    if (selectedTransport !== "websocket") {
+      const nativeInfoText = snapshot?.bridgeStatus.native.lastError
+        ? snapshot.bridgeStatus.native.lastError
+        : nativeHttpUrl
+          ? `Embedded HTTP / CLI / MCP endpoint listening at ${nativeHttpUrl}`
+          : "Chrome starts com.browsme.host automatically and exposes http://127.0.0.1:9229.";
+      detailNodes.push(
+        el(
+          "div",
+          { class: "field" },
+          el("label", {}, "Native Messaging Host"),
+          nativeHostInp,
+          el(
+            "span",
+            {
+              class: "muted",
+              style: snapshot?.bridgeStatus.native.lastError ? "color:var(--err);font-size:11.5px;" : "font-size:11.5px;"
+            },
+            nativeInfoText
+          )
+        )
+      );
+    }
+
+    if (selectedTransport !== "native") {
+      detailNodes.push(
+        el(
+          "div",
+          { class: "grid-2" },
+          el("div", { class: "field" }, el("label", {}, "WebSocket Bridge URL"), wsUrlInp),
+          el("div", { class: "field" }, el("label", {}, "Auth Token"), wsTokenInp)
+        ),
+        el(
+          "label",
+          { class: "toggle-item" },
+          el(
+            "div",
+            { class: "toggle-label" },
+            el("strong", {}, "Auto-connect WebSocket on startup"),
+            el("span", {}, "Enable when running a persistent external WebSocket daemon.")
+          ),
+          autoConnSwitch.node
+        )
+      );
+    }
+
+    bridgeDetailsWrap.replaceChildren(...detailNodes);
+    bridgeActionsWrap.replaceChildren(
+      saveBridgeBtn,
+      ...(selectedTransport !== "websocket" ? [pingNativeBtn] : []),
+      ...(selectedTransport !== "native" ? [connectBtn] : [])
+    );
+  };
+  renderBridgeTransportUi();
+
+  const protocolExample = JSON.stringify(
+    {
+      type: "tool_request",
+      id: "req-1",
+      tool: "read_page",
+      args: { filter: "interactive" }
+    },
+    null,
+    2
+  );
+  const copySnippetBtn = el(
+    "button",
+    { type: "button", class: "copy-code-btn" },
+    icon(copiedSnippet ? "check" : "copy", 12),
+    copiedSnippet ? "Copied" : "Copy"
+  );
+  copySnippetBtn.addEventListener("click", () => {
+    void navigator.clipboard.writeText(protocolExample);
+    copiedSnippet = true;
+    render();
+    setTimeout(() => {
+      copiedSnippet = false;
+      render();
+    }, 1500);
+  });
+
+  const bridgeCard = el(
+    "section",
+    { class: "card", id: "sec-bridge" },
+    el(
+      "div",
+      { class: "card-head" },
+      el("h2", {}, icon("bridge", 16), "External Bridge & Native Messaging"),
+      el("p", {}, "Native Host serves the local HTTP/CLI/MCP bridge on http://127.0.0.1:9229 automatically without a separate daemon.")
+    ),
+    transportCardsWrap,
+    bridgeDetailsWrap,
+    bridgeActionsWrap,
+    el(
+      "div",
+      { class: "field" },
+      el("label", {}, "JSON-RPC Tool Request Envelope"),
+      el("div", { class: "code-box" }, el("pre", {}, protocolExample), copySnippetBtn)
+    )
+  );
+
+  // 4. Visual Indicators & Idle Cleanup
+  const glowSw = makeSwitch(s.indicators.showGlowBorder);
+  const cursorSw = makeSwitch(s.indicators.showPhantomCursor);
+  const labelsSw = makeSwitch(s.indicators.showActionLabels);
+  const redactSw = makeSwitch(s.indicators.redactSensitiveFields);
+  const soundSw = makeSwitch(s.indicators.playNotificationSound);
+
+  const autoHideInp = el("input", {
+    type: "number",
+    min: "0",
+    value: String(Math.round((s.indicators.autoHideAfterIdleMs ?? 4000) / 1000))
+  });
+  const autoDetachInp = el("input", {
+    type: "number",
+    min: "0",
+    value: String(s.indicators.autoDetachDebuggerSec ?? 15)
+  });
+
+  const saveVisualsBtn = el("button", { class: "primary" }, icon("check", 14), "Save Indicator Settings");
+  saveVisualsBtn.addEventListener("click", () => {
+    const hideSec = Math.max(0, Number(autoHideInp.value) || 0);
+    const detachSec = Math.max(0, Number(autoDetachInp.value) || 0);
+    void savePatch({
+      indicators: {
+        showGlowBorder: glowSw.input.checked,
+        showPhantomCursor: cursorSw.input.checked,
+        showActionLabels: labelsSw.input.checked,
+        redactSensitiveFields: redactSw.input.checked,
+        playNotificationSound: soundSw.input.checked,
+        autoHideAfterIdleMs: hideSec * 1000,
+        autoDetachDebuggerSec: detachSec
+      }
+    });
+  });
+
+  const mkToggleRow = (title: string, desc: string, sw: HTMLLabelElement) =>
+    el(
+      "label",
+      { class: "toggle-item" },
+      el("div", { class: "toggle-label" }, el("strong", {}, title), el("span", {}, desc)),
+      sw
+    );
+
+  const visualsCard = el(
+    "section",
+    { class: "card", id: "sec-indicators" },
+    el(
+      "div",
+      { class: "card-head" },
+      el("h2", {}, icon("eye", 16), "Visual Indicators & Idle Cleanup"),
+      el("p", {}, "Configure on-page overlays and automatic detach behavior when automation finishes.")
+    ),
+    mkToggleRow("Viewport border & status banner", "Highlights active external automation and provides an on-page Stop button.", glowSw.node),
+    mkToggleRow("Phantom cursor & click ripples", "Animates cursor travel before clicks and scrolls.", cursorSw.node),
+    mkToggleRow("Floating action labels", "Displays brief action captions near the cursor.", labelsSw.node),
+    mkToggleRow("Redact sensitive inputs", "Masks passwords and OTP fields in the accessibility tree.", redactSw.node),
+    mkToggleRow("Error notification sound", "Plays an alert sound when a background task fails.", soundSw.node),
+    el(
+      "div",
+      { class: "grid-2" },
+      el("div", { class: "field" }, el("label", {}, "Auto-hide indicators after idle (sec)"), autoHideInp),
+      el("div", { class: "field" }, el("label", {}, "Auto-detach debugger after idle (sec, 0=stay)"), autoDetachInp)
+    ),
+    el("div", { class: "row" }, saveVisualsBtn)
+  );
+
+  // 5. Schedules & Backup
+  const exportBtn = el("button", {}, icon("download", 14), "Export Settings JSON");
+  exportBtn.addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(s, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { href: url, download: "browsme-settings.json" });
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  const shortcutRows = snapshot.shortcuts.map((sc) => {
+    const delBtn = el("button", { class: "danger" }, icon("trash", 12), "Delete");
+    delBtn.addEventListener("click", async () => {
+      await sendMsg({ type: "SHORTCUT_DELETE", id: sc.id });
+      await load();
+    });
+    const nextStr = sc.schedule?.nextRunAt
+      ? ` · Next: ${new Date(sc.schedule.nextRunAt).toLocaleString()}`
+      : "";
+    return el(
+      "div",
+      { class: "shortcut-row" },
+      el(
+        "div",
+        {},
+        el("strong", {}, sc.name),
+        el("div", { class: "muted" }, `${sc.steps.length} steps · ${formatScheduleSummary(sc.schedule)}${nextStr}`)
+      ),
+      delBtn
+    );
+  });
+
+  const backupCard = el(
+    "section",
+    { class: "card", id: "sec-backup" },
+    el(
+      "div",
+      { class: "card-head" },
+      el("h2", {}, icon("clock", 16), "Scheduled Shortcuts & Backup"),
+      el("p", {}, `${snapshot.shortcuts.length} saved workflow shortcut(s).`)
+    ),
+    ...shortcutRows,
+    el("div", { class: "row" }, exportBtn)
+  );
+
+  const mainCol = el(
+    "div",
+    { class: "content" },
+    el(
+      "header",
+      { class: "page-header" },
+      el("h1", {}, "Extension Settings"),
+      el("p", {}, "Configure browser access boundaries, security policies, local bridge connectivity, and idle behavior.")
+    ),
+    scopeCard,
+    permCard,
+    bridgeCard,
+    visualsCard,
+    backupCard
+  );
+
+  const layout = el("div", { class: "layout" }, sidebar, mainCol);
+  if (saveNotice) {
+    layout.append(el("div", { class: "toast" }, icon("check", 14), saveNotice));
+  }
+
+  app.replaceChildren(layout);
+}
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === "STATE_UPDATED") void load();
+});
+
+void load();

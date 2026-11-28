@@ -1,0 +1,273 @@
+import type {
+  BridgeStatus,
+  BrowsmeSettings,
+  ConsoleMessageEntry,
+  GifFrameInput,
+  GifRecorderStatus,
+  GifRecordingOptions,
+  JsDialogInfo,
+  NetworkRequestEntry,
+  PendingPermissionRequest,
+  RecordedWorkflowEvent,
+  ShortcutDefinition,
+  TabInfo,
+  ToolExecutionLogEntry,
+  ToolExecutionSource,
+  ToolResult,
+  WindowInfo,
+  WorkflowRecorderStatus
+} from "./types.js";
+import type { ToolDefinition } from "./tools.js";
+
+// ==================== External Bridge Wire Protocol ====================
+
+export interface BridgeHelloMessage {
+  type: "hello";
+  protocolVersion: "1.0";
+  client: "browsme-extension";
+  extensionId?: string;
+  extensionVersion: string;
+  tools: Array<Pick<ToolDefinition, "name" | "category" | "riskLevel" | "description" | "inputSchema">>;
+}
+
+export interface BridgeToolRequest {
+  type: "tool_request";
+  id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  tabId?: number;
+}
+
+export interface BridgeToolResponse {
+  type: "tool_response";
+  id: string;
+  tool: string;
+  result: ToolResult;
+}
+
+export interface BridgeEventMessage {
+  type: "event";
+  event: string;
+  payload: Record<string, unknown>;
+  timestamp: number;
+}
+
+export interface BridgePingMessage {
+  type: "ping";
+  timestamp: number;
+}
+
+export interface BridgePongMessage {
+  type: "pong";
+  timestamp: number;
+}
+
+export type BridgeIncomingMessage =
+  | BridgeToolRequest
+  | BridgePingMessage
+  | BridgePongMessage;
+
+export type BridgeOutgoingMessage =
+  | BridgeHelloMessage
+  | BridgeToolResponse
+  | BridgeEventMessage
+  | BridgePingMessage
+  | BridgePongMessage;
+
+export function parseBridgeMessage(
+  raw: string | unknown
+): { ok: true; message: BridgeIncomingMessage } | { ok: false; error: string } {
+  let parsed: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Invalid JSON: ${err instanceof Error ? err.message : String(err)}`
+      };
+    }
+  }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, error: "Bridge message must be a JSON object." };
+  }
+
+  const msg = parsed as Record<string, unknown>;
+  if (msg.type === "ping") {
+    return {
+      ok: true,
+      message: {
+        type: "ping",
+        timestamp: typeof msg.timestamp === "number" ? msg.timestamp : Date.now()
+      }
+    };
+  }
+  if (msg.type === "pong") {
+    return {
+      ok: true,
+      message: {
+        type: "pong",
+        timestamp: typeof msg.timestamp === "number" ? msg.timestamp : Date.now()
+      }
+    };
+  }
+  if (msg.type === "tool_request") {
+    if (typeof msg.id !== "string" || !msg.id.trim()) {
+      return { ok: false, error: "tool_request requires a non-empty string 'id'." };
+    }
+    if (typeof msg.tool !== "string" || !msg.tool.trim()) {
+      return { ok: false, error: "tool_request requires a non-empty string 'tool'." };
+    }
+    const args =
+      msg.args === undefined
+        ? {}
+        : typeof msg.args === "object" && msg.args !== null && !Array.isArray(msg.args)
+          ? (msg.args as Record<string, unknown>)
+          : null;
+    if (!args) {
+      return { ok: false, error: "tool_request 'args' must be an object." };
+    }
+    return {
+      ok: true,
+      message: {
+        type: "tool_request",
+        id: msg.id,
+        tool: msg.tool,
+        args,
+        tabId: typeof msg.tabId === "number" ? msg.tabId : undefined
+      }
+    };
+  }
+
+  return { ok: false, error: `Unsupported bridge message type: ${String(msg.type)}` };
+}
+
+export function createToolResponse(
+  id: string,
+  tool: string,
+  result: ToolResult
+): BridgeToolResponse {
+  return { type: "tool_response", id, tool, result };
+}
+
+export function createToolError(
+  id: string,
+  tool: string,
+  error: string,
+  errorCode: ToolResult["errorCode"] = "tool_execution_failed"
+): BridgeToolResponse {
+  return {
+    type: "tool_response",
+    id,
+    tool,
+    result: { success: false, error, errorCode }
+  };
+}
+
+export function createBridgeEvent(
+  event: string,
+  payload: Record<string, unknown> = {}
+): BridgeEventMessage {
+  return {
+    type: "event",
+    event,
+    payload,
+    timestamp: Date.now()
+  };
+}
+
+// ==================== Internal Extension Runtime Messages ====================
+
+export interface ExtensionStateSnapshot {
+  settings: BrowsmeSettings;
+  bridgeStatus: BridgeStatus;
+  pendingPermissions: PendingPermissionRequest[];
+  executionLogs: ToolExecutionLogEntry[];
+  shortcuts: ShortcutDefinition[];
+  gifStatus: GifRecorderStatus;
+  workflowStatus: WorkflowRecorderStatus;
+  agentRunning: boolean;
+  grantedDomains: string[];
+}
+
+export type PermissionDecision = "allow_once" | "allow_domain" | "deny";
+
+export type InternalMessage =
+  | {
+      type: "EXECUTE_TOOL";
+      tool: string;
+      args: Record<string, unknown>;
+      source?: ToolExecutionSource;
+    }
+  | { type: "GET_STATE" }
+  | { type: "UPDATE_SETTINGS"; settings: Partial<BrowsmeSettings> }
+  | { type: "CLEAR_DOMAIN_GRANTS" }
+  | {
+      type: "RESOLVE_PERMISSION";
+      requestId: string;
+      decision: PermissionDecision;
+    }
+  | { type: "STOP_AGENT"; targetTabId?: number }
+  | { type: "GET_TABS" }
+  | { type: "GET_CONSOLE"; tabId: number }
+  | { type: "CLEAR_CONSOLE"; tabId: number }
+  | { type: "GET_NETWORK"; tabId: number }
+  | { type: "CLEAR_NETWORK"; tabId: number }
+  | { type: "GET_DIALOGS"; tabId?: number }
+  | { type: "BRIDGE_CONNECT" }
+  | { type: "BRIDGE_DISCONNECT" }
+  | { type: "NATIVE_PING" }
+  | {
+      type: "SHORTCUT_SAVE";
+      shortcut: Omit<ShortcutDefinition, "id" | "createdAt" | "updatedAt"> & {
+        id?: string;
+      };
+    }
+  | { type: "SHORTCUT_DELETE"; id: string }
+  | {
+      type: "SHORTCUT_RUN";
+      id: string;
+      tabId?: number;
+      variables?: Record<string, string>;
+    }
+  | { type: "GIF_STATUS" }
+  | { type: "SW_KEEPALIVE" }
+  | { type: "OFFSCREEN_PLAY_SOUND"; audioUrl: string; volume?: number }
+  | {
+      type: "GENERATE_GIF";
+      frames: GifFrameInput[];
+      options?: GifRecordingOptions;
+    }
+  | { type: "REVOKE_BLOB_URL"; blobUrl: string }
+  | { type: "OPEN_OPTIONS" }
+  | { type: "OPEN_SIDEPANEL"; tabId?: number }
+  | { type: "WORKFLOW_START"; tabId?: number }
+  | { type: "WORKFLOW_STOP" }
+  | { type: "WORKFLOW_CLEAR" }
+  | { type: "WORKFLOW_SAVE"; name: string; description?: string }
+  | {
+      type: "WORKFLOW_EVENT";
+      event: Omit<RecordedWorkflowEvent, "id" | "timestamp">;
+    }
+  | { type: "SWITCH_TO_MAIN_TAB" }
+  | { type: "DISMISS_STATIC_INDICATOR_FOR_GROUP" }
+  | { type: "STATIC_INDICATOR_HEARTBEAT" };
+
+export interface TabsSnapshotResponse {
+  tabs: TabInfo[];
+  windows: WindowInfo[];
+  activeTabId?: number;
+}
+
+export interface ConsoleSnapshotResponse {
+  messages: ConsoleMessageEntry[];
+}
+
+export interface NetworkSnapshotResponse {
+  requests: NetworkRequestEntry[];
+}
+
+export interface DialogsSnapshotResponse {
+  dialogs: JsDialogInfo[];
+}

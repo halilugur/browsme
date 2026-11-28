@@ -1,0 +1,477 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { BridgeOutgoingMessage } from "@browsme/shared";
+import { BridgeManager } from "../src/background/bridge.js";
+import { CdpManager } from "../src/background/cdp.js";
+import { GifRecorder } from "../src/background/gifRecorder.js";
+import { ImageStore } from "../src/background/imageStore.js";
+import { IndicatorManager } from "../src/background/indicators.js";
+import { OffscreenManager } from "../src/background/offscreen.js";
+import { PermissionManager } from "../src/background/permissions.js";
+import { ShortcutManager } from "../src/background/shortcuts.js";
+import { TabManager } from "../src/background/tabs.js";
+import { ToolRegistry } from "../src/background/tools/index.js";
+import { WorkflowRecorderManager } from "../src/background/workflowRecorder.js";
+
+function installChromeMock() {
+  const storageMem: Record<string, unknown> = {};
+  const debuggerCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+  const debuggerListeners: Array<(source: { tabId?: number }, method: string, params?: Record<string, unknown>) => void> = [];
+
+  const mockTabs = [
+    {
+      id: 101,
+      windowId: 1,
+      groupId: -1,
+      index: 0,
+      title: "Example App",
+      url: "https://example.com/app",
+      active: true,
+      pinned: false,
+      audible: false,
+      status: "complete"
+    }
+  ];
+
+  const chromeMock = {
+    runtime: {
+      id: "browsme-test-id",
+      lastError: undefined,
+      getManifest: () => ({ version: "1.0.0" }),
+      getURL: (p: string) => `chrome-extension://browsme-test-id/${p}`,
+      getPlatformInfo: (cb: (info: { os: string }) => void) => cb({ os: "mac" }),
+      sendMessage: vi.fn(async () => ({ ok: true }))
+    },
+    storage: {
+      local: {
+        get: vi.fn(async (keys: string | string[]) => {
+          if (typeof keys === "string") return { [keys]: storageMem[keys] };
+          const out: Record<string, unknown> = {};
+          for (const k of keys) out[k] = storageMem[k];
+          return out;
+        }),
+        set: vi.fn(async (items: Record<string, unknown>) => {
+          Object.assign(storageMem, items);
+        }),
+        remove: vi.fn(async (key: string) => {
+          delete storageMem[key];
+        })
+      }
+    },
+    tabs: {
+      query: vi.fn(async () => mockTabs),
+      get: vi.fn(async (tabId: number) => mockTabs.find((t) => t.id === tabId) ?? mockTabs[0]),
+      create: vi.fn(async (props: { url?: string; active?: boolean }) => {
+        const created = {
+          id: 102,
+          windowId: 1,
+          groupId: -1,
+          index: 1,
+          title: "New Tab",
+          url: props.url || "about:blank",
+          active: props.active ?? true,
+          pinned: false,
+          audible: false,
+          status: "complete"
+        };
+        mockTabs.push(created);
+        return created;
+      }),
+      update: vi.fn(async (tabId: number, props: { url?: string; active?: boolean }) => {
+        const t = mockTabs.find((x) => x.id === tabId) ?? mockTabs[0]!;
+        if (props.url) t.url = props.url;
+        if (props.active !== undefined) t.active = props.active;
+        return t;
+      }),
+      remove: vi.fn(async (ids: number | number[]) => {
+        const set = new Set(Array.isArray(ids) ? ids : [ids]);
+        for (let i = mockTabs.length - 1; i >= 0; i--) {
+          if (set.has(mockTabs[i]!.id)) mockTabs.splice(i, 1);
+        }
+      }),
+      goBack: vi.fn(async () => {}),
+      goForward: vi.fn(async () => {}),
+      reload: vi.fn(async () => {}),
+      group: vi.fn(async () => 55),
+      ungroup: vi.fn(async () => {}),
+      sendMessage: vi.fn(async () => ({ success: true }))
+    },
+    windows: {
+      getAll: vi.fn(async () => [
+        { id: 1, focused: true, state: "normal", width: 1280, height: 800, tabs: mockTabs }
+      ]),
+      update: vi.fn(async (_id: number, props: { width?: number; height?: number; state?: string }) => ({
+        id: 1,
+        focused: true,
+        state: props.state || "normal",
+        width: props.width || 1280,
+        height: props.height || 800,
+        tabs: mockTabs
+      }))
+    },
+    tabGroups: {
+      query: vi.fn(async () => []),
+      get: vi.fn(async () => ({ id: 55 })),
+      update: vi.fn(async () => ({}))
+    },
+    webNavigation: {
+      getAllFrames: vi.fn(async () => [
+        { frameId: 0, parentFrameId: -1, url: "https://example.com/app" },
+        { frameId: 2, parentFrameId: 0, url: "https://example.com/embed" }
+      ])
+    },
+    scripting: {
+      executeScript: vi.fn(async (opts: { func: (...a: unknown[]) => unknown; args?: unknown[] }) => {
+        const fnSrc = opts.func.toString();
+        if (fnSrc.includes("findData")) {
+          return [
+            {
+              result: {
+                pageContent: "",
+                viewport: { width: 1280, height: 800 },
+                findNodes: [
+                  {
+                    ref: "ref_1",
+                    depth: 1,
+                    role: "button",
+                    name: "Checkout",
+                    meta: {
+                      visible: true,
+                      inViewport: true,
+                      disabled: false,
+                      texts: { text: "Checkout" }
+                    }
+                  }
+                ]
+              }
+            }
+          ];
+        }
+        if (fnSrc.includes("fileInputRefs")) {
+          return [
+            {
+              result: {
+                pageContent: 'button "Checkout" [ref_1]',
+                viewport: { width: 1280, height: 800 },
+                fileInputRefs: []
+              }
+            }
+          ];
+        }
+        if (fnSrc.includes("typeof window.__browsmeGenerateAccessibilityTree")) {
+          return [{ result: true }];
+        }
+        if (fnSrc.includes("window.__browsmeResolveElement")) {
+          return [{ result: { found: true, x: 150, y: 220, width: 80, height: 32 } }];
+        }
+        if (fnSrc.includes("HTMLInputElement.prototype")) {
+          return [{ result: { ok: true, message: "Set input 'ref_1' value." } }];
+        }
+        if (fnSrc.includes("window.sessionStorage")) {
+          return [{ result: { ok: true, items: { theme: "dark" } } }];
+        }
+        return [{ result: { title: "Example", url: "https://example.com/app", text: "Hello Browsme", length: 13 } }];
+      })
+    },
+    debugger: {
+      attach: vi.fn(async () => {}),
+      detach: vi.fn(async () => {}),
+      onEvent: {
+        addListener: (fn: (source: { tabId?: number }, method: string, params?: Record<string, unknown>) => void) => {
+          debuggerListeners.push(fn);
+        }
+      },
+      onDetach: { addListener: vi.fn() },
+      sendCommand: vi.fn(
+        (
+          _target: { tabId: number },
+          method: string,
+          params: Record<string, unknown> | undefined,
+          cb: (res: unknown) => void
+        ) => {
+          debuggerCalls.push({ method, params });
+          if (method === "Page.getLayoutMetrics") {
+            cb({ cssLayoutViewport: { clientWidth: 1280, clientHeight: 800 } });
+          } else if (method === "Page.captureScreenshot") {
+            cb({ data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" });
+          } else if (method === "Runtime.evaluate") {
+            cb({ result: { type: "number", value: 42 } });
+          } else if (method === "Page.printToPDF") {
+            cb({ data: "JVBERi0xLjQ=" });
+          } else {
+            cb({});
+          }
+        }
+      )
+    },
+    cookies: {
+      getAll: vi.fn(async () => [{ name: "sid", value: "abc", domain: "example.com" }]),
+      set: vi.fn(async (d: unknown) => d),
+      remove: vi.fn(async (d: unknown) => d)
+    },
+    downloads: {
+      search: vi.fn(async () => [{ id: 7, filename: "report.pdf", url: "https://example.com/report.pdf", state: "complete", bytesReceived: 100, totalBytes: 100 }]),
+      download: vi.fn(async () => 8),
+      cancel: vi.fn(async () => {}),
+      open: vi.fn(async () => {}),
+      show: vi.fn()
+    },
+    history: {
+      search: vi.fn(async () => [{ id: "1", url: "https://example.com", title: "Example", visitCount: 3 }])
+    },
+    bookmarks: {
+      search: vi.fn(async () => [{ id: "10", title: "Docs", url: "https://example.com/docs" }]),
+      getRecent: vi.fn(async () => []),
+      getChildren: vi.fn(async () => []),
+      getTree: vi.fn(async () => []),
+      create: vi.fn(async (b: { title: string; url?: string }) => ({ id: "11", ...b })),
+      removeTree: vi.fn(async () => {})
+    },
+    alarms: {
+      getAll: vi.fn(async () => []),
+      create: vi.fn(async () => {}),
+      clear: vi.fn(async () => {})
+    }
+  };
+
+  (globalThis as unknown as { chrome: unknown }).chrome = chromeMock;
+
+  return {
+    debuggerCalls,
+    emitCdpEvent(tabId: number, method: string, params: Record<string, unknown>) {
+      for (const l of debuggerListeners) l({ tabId }, method, params);
+    }
+  };
+}
+
+describe("ToolRegistry and Bridge end-to-end dispatch", () => {
+  let env: ReturnType<typeof installChromeMock>;
+  let registry: ToolRegistry;
+  let bridge: BridgeManager;
+
+  beforeEach(() => {
+    env = installChromeMock();
+    const cdp = new CdpManager();
+    cdp.initializeListeners();
+    const offscreen = new OffscreenManager();
+    registry = new ToolRegistry({
+      cdp,
+      tabs: new TabManager(),
+      permissions: new PermissionManager(),
+      images: new ImageStore(),
+      indicators: new IndicatorManager(),
+      gifRecorder: new GifRecorder(offscreen),
+      offscreen,
+      shortcuts: new ShortcutManager(),
+      workflowRecorder: new WorkflowRecorderManager()
+    });
+    bridge = new BridgeManager((tool, args, src) => registry.execute(tool, args, src));
+  });
+
+  it("executes computer screenshot, stores imageId, and clicks by ref", async () => {
+    const shot = await registry.execute("computer", { action: "screenshot", tabId: 101 });
+    expect(shot.success).toBe(true);
+    expect(shot.imageId).toBe("img_1");
+    expect(shot.images?.[0]?.mimeType).toBe("image/png");
+
+    const click = await registry.execute("computer", {
+      action: "left_click",
+      ref: "ref_1",
+      tabId: 101
+    });
+    expect(click.success).toBe(true);
+    expect(env.debuggerCalls.some((c) => c.method === "Input.dispatchMouseEvent")).toBe(true);
+  });
+
+  it("executes read_page, find, form_input, and javascript_tool", async () => {
+    const tree = await registry.execute("read_page", { tabId: 101 });
+    expect(tree.success).toBe(true);
+    expect(tree.output).toContain("[ref_1]");
+
+    const found = await registry.execute("find", { query: "checkout button", tabId: 101 });
+    expect(found.success).toBe(true);
+    expect(found.output).toContain("ref_1");
+
+    const form = await registry.execute("form_input", {
+      ref: "ref_1",
+      value: "hello",
+      tabId: 101
+    });
+    expect(form.success).toBe(true);
+
+    const js = await registry.execute("javascript_tool", {
+      action: "javascript_exec",
+      text: "21 * 2",
+      tabId: 101
+    });
+    expect(js.success).toBe(true);
+    expect(js.output).toBe("42");
+  });
+
+  it("executes tabs, navigation, console/network diagnostics, and browser data tools", async () => {
+    const nav = await registry.execute("navigate", { url: "example.org/test", tabId: 101 });
+    expect(nav.success).toBe(true);
+    expect((nav.data as { url: string }).url).toBe("https://example.org/test");
+
+    const created = await registry.execute("tabs_create", { url: "https://browsme.dev" });
+    expect(created.success).toBe(true);
+    // autoGroupNewTabs defaults to true -> chrome.tabs.group called
+    expect((globalThis as unknown as { chrome: { tabs: { group: unknown } } }).chrome.tabs.group).toHaveBeenCalled();
+
+    const ctx = await registry.execute("tabs_context", {});
+    expect(ctx.success).toBe(true);
+    expect((ctx.data as { tabCount: number }).tabCount).toBe(2);
+
+    // Emit CDP console and network events and read them back with token redaction
+    await registry.execute("read_console_messages", { tabId: 101 }); // ensures attach
+    env.emitCdpEvent(101, "Runtime.consoleAPICalled", {
+      type: "error",
+      args: [{ value: "Failed fetch" }],
+      timestamp: Date.now()
+    });
+    env.emitCdpEvent(101, "Network.requestWillBeSent", {
+      requestId: "r1",
+      request: { url: "https://api.example.com/data?token=topsecret", method: "GET" },
+      documentURL: "https://example.com/app",
+      type: "Fetch"
+    });
+    env.emitCdpEvent(101, "Network.responseReceived", {
+      requestId: "r1",
+      response: { status: 200, statusText: "OK", mimeType: "application/json" }
+    });
+
+    const con = await registry.execute("read_console_messages", { tabId: 101, onlyErrors: true });
+    expect(con.output).toContain("Failed fetch");
+
+    const net = await registry.execute("read_network_requests", { tabId: 101 });
+    expect(net.output).toContain("200");
+    expect(net.output).toContain("token=REDACTED");
+    expect(net.output).not.toContain("topsecret");
+
+    expect((await registry.execute("cookies_manage", { action: "get" })).success).toBe(true);
+    expect((await registry.execute("storage_manage", { storage: "local", action: "get_all", tabId: 101 })).success).toBe(true);
+    expect((await registry.execute("downloads_manage", { action: "list" })).success).toBe(true);
+    expect((await registry.execute("history_search", { text: "example" })).success).toBe(true);
+    expect((await registry.execute("bookmarks_manage", { action: "create", title: "Home", url: "https://example.com" })).success).toBe(true);
+  });
+
+  it("saves and executes multi-step shortcuts and handles bridge tool_request round-trip", async () => {
+    const saveRes = await registry.execute("shortcuts_save", {
+      name: "Read Workflow",
+      steps: [
+        { tool: "navigate", args: { url: "https://example.com" } },
+        { tool: "get_page_text", args: {} }
+      ]
+    });
+    expect(saveRes.success).toBe(true);
+
+    const runRes = await registry.execute("shortcuts_execute", {
+      name: "Read Workflow",
+      tabId: 101
+    });
+    expect(runRes.success).toBe(true);
+    expect(runRes.output).toContain("2/2");
+
+    const replies: BridgeOutgoingMessage[] = [];
+    await bridge.handleIncomingMessage(
+      JSON.stringify({
+        type: "tool_request",
+        id: "bridge-42",
+        tool: "list_frames",
+        args: { tabId: 101 }
+      }),
+      "websocket",
+      (msg) => replies.push(msg)
+    );
+
+    expect(replies).toHaveLength(1);
+    const reply = replies[0]!;
+    expect(reply.type).toBe("tool_response");
+    if (reply.type === "tool_response") {
+      expect(reply.id).toBe("bridge-42");
+      expect(reply.result.success).toBe(true);
+      expect(reply.result.output).toContain("frameId=2");
+    }
+  });
+
+  it("supports new computer actions, screenshot coordinate scaling, browser_batch, beforeunload policy, and workflow_recorder", async () => {
+    const scaledShot = await registry.execute("computer", {
+      action: "screenshot",
+      scale: 0.5,
+      tabId: 101
+    });
+    expect(scaledShot.success).toBe(true);
+
+    // Click using screenshot coordinate space (100, 100) at 0.5 scale -> viewport (200, 200)
+    const middle = await registry.execute("computer", {
+      action: "middle_click",
+      coordinate: [100, 100],
+      coordinate_space: "screenshot",
+      tabId: 101
+    });
+    expect(middle.success).toBe(true);
+    expect((middle.data as { x: number; y: number }).x).toBe(200);
+    expect((middle.data as { x: number; y: number }).y).toBe(200);
+
+    const pos = await registry.execute("computer", { action: "cursor_position", tabId: 101 });
+    expect((pos.data as { coordinate: [number, number] }).coordinate).toEqual([200, 200]);
+
+    const down = await registry.execute("computer", {
+      action: "left_mouse_down",
+      coordinate: [210, 220],
+      tabId: 101
+    });
+    expect(down.success).toBe(true);
+    const up = await registry.execute("computer", {
+      action: "left_mouse_up",
+      coordinate: [210, 220],
+      tabId: 101
+    });
+    expect(up.success).toBe(true);
+
+    const hold = await registry.execute("computer", {
+      action: "hold_key",
+      text: "Shift",
+      duration: 0.05,
+      tabId: 101
+    });
+    expect(hold.success).toBe(true);
+
+    // Test browser_batch
+    const batch = await registry.execute("browser_batch", {
+      tabId: 101,
+      actions: [
+        { tool: "computer", args: { action: "mouse_move", coordinate: [50, 60] } },
+        { tool: "get_page_text", args: {} }
+      ]
+    });
+    expect(batch.success).toBe(true);
+    expect(batch.output).toContain("2/2");
+
+    // Test beforeunload automatic handling
+    await registry.execute("handle_dialog", {
+      action: "set_beforeunload_policy",
+      policy: "accept",
+      tabId: 101
+    });
+    env.emitCdpEvent(101, "Page.javascriptDialogOpening", {
+      type: "beforeunload",
+      message: "Leave page?",
+      url: "https://example.com/app"
+    });
+    expect(
+      env.debuggerCalls.some(
+        (c) => c.method === "Page.handleJavaScriptDialog" && c.params?.accept === true
+      )
+    ).toBe(true);
+
+    // Test workflow_recorder tool start -> event -> stop -> save_as_shortcut
+    expect((await registry.execute("workflow_recorder", { action: "start" })).success).toBe(true);
+    const wfStatus = await registry.execute("workflow_recorder", { action: "status" });
+    expect(wfStatus.output).toContain("Recording active");
+    expect((await registry.execute("workflow_recorder", { action: "stop" })).success).toBe(true);
+
+    // Stop all detaches debugger and clears idle timers
+    registry.stopAll();
+    expect((globalThis as unknown as { chrome: { debugger: { detach: unknown } } }).chrome.debugger.detach).toHaveBeenCalled();
+  });
+});

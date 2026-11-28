@@ -1,0 +1,48 @@
+# Dependencies
+node_modules/
+
+# Build outputs & TypeScript incremental caches
+**/dist/
+*.tsbuildinfo
+.vite/
+
+# Generated Native Messaging host wrapper
+bridge/bin/
+
+# Local legacy & scratch directories
+old/
+tmp/
+temp/
+
+# Chrome Web Store packaging & signing artifacts
+*.zip
+*.crx
+*.pem
+*.key
+release/
+web-ext-artifacts/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Tests & coverage
+coverage/
+.vitest/
+*.lcov
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# OS & IDEs
+.DS_Store
+._*
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

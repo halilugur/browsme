@@ -1,0 +1,127 @@
+import type { BrowsmeSettings } from "@browsme/shared";
+
+const BROWSME_FAVICON_DATA_URL =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#171614"/><path d="M17 44V20C17 17.8 18.8 16 21 16H43C45.2 16 47 17.8 47 20V29" stroke="#F5F2EB" stroke-width="4.5" stroke-linecap="round"/><path d="M17 31V43C17 45.2 18.8 47 21 47H28" stroke="#F5F2EB" stroke-width="4.5" stroke-linecap="round"/><path d="M31 28L50 36L41 39.5L37.5 48.5L31 28Z" fill="#E06D3B"/></svg>'
+  );
+
+export class IndicatorManager {
+  private activeTabs = new Set<number>();
+  private mainTabId: number | undefined;
+  private staticGroupTabs = new Set<number>();
+  private staticDismissed = false;
+
+  private async sendToTab(tabId: number, msg: Record<string, unknown>): Promise<void> {
+    try {
+      await chrome.tabs.sendMessage(tabId, msg);
+    } catch {
+      // Content script might not exist on chrome:// or freshly loaded pages
+    }
+  }
+
+  getMainTabId(): number | undefined {
+    return this.mainTabId;
+  }
+
+  isTabActiveOrInGroup(tabId: number): boolean {
+    return this.activeTabs.has(tabId) || (!this.staticDismissed && this.staticGroupTabs.has(tabId));
+  }
+
+  async show(tabId: number, settings: BrowsmeSettings, bannerText?: string): Promise<void> {
+    this.activeTabs.add(tabId);
+    this.mainTabId = tabId;
+    this.staticDismissed = false;
+    await this.sendToTab(tabId, {
+      type: "SHOW_AGENT_INDICATORS",
+      options: {
+        showGlowBorder: settings.indicators.showGlowBorder,
+        showPhantomCursor: settings.indicators.showPhantomCursor,
+        showActionLabels: settings.indicators.showActionLabels,
+        bannerText,
+        tabIcon: BROWSME_FAVICON_DATA_URL
+      }
+    });
+
+    // Show subtle static pill on sibling tabs in the same tab group
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.groupId !== undefined && tab.groupId >= 0) {
+        const siblings = await chrome.tabs.query({ groupId: tab.groupId });
+        for (const sib of siblings) {
+          if (sib.id && sib.id !== tabId && !this.activeTabs.has(sib.id)) {
+            this.staticGroupTabs.add(sib.id);
+            if (!this.staticDismissed) {
+              await this.sendToTab(sib.id, { type: "SHOW_STATIC_INDICATOR" });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore tabGroup query issues
+    }
+  }
+
+  async hide(tabId: number): Promise<void> {
+    this.activeTabs.delete(tabId);
+    await this.sendToTab(tabId, { type: "HIDE_AGENT_INDICATORS" });
+  }
+
+  async hideAll(): Promise<void> {
+    const ids = Array.from(this.activeTabs);
+    const staticIds = Array.from(this.staticGroupTabs);
+    this.activeTabs.clear();
+    this.staticGroupTabs.clear();
+    this.mainTabId = undefined;
+    await Promise.allSettled([
+      ...ids.map((id) => this.sendToTab(id, { type: "HIDE_AGENT_INDICATORS" })),
+      ...staticIds.map((id) => this.sendToTab(id, { type: "HIDE_STATIC_INDICATOR" }))
+    ]);
+  }
+
+  async dismissStaticForGroup(): Promise<void> {
+    this.staticDismissed = true;
+    const staticIds = Array.from(this.staticGroupTabs);
+    await Promise.allSettled(
+      staticIds.map((id) => this.sendToTab(id, { type: "HIDE_STATIC_INDICATOR" }))
+    );
+  }
+
+  async switchToMainTab(): Promise<void> {
+    if (this.mainTabId === undefined) return;
+    try {
+      const tab = await chrome.tabs.update(this.mainTabId, { active: true });
+      if (tab?.windowId !== undefined) {
+        await chrome.windows.update(tab.windowId, { focused: true });
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  async hideForCapture(tabId: number, at?: { x: number; y: number }): Promise<void> {
+    if (!this.activeTabs.has(tabId)) return;
+    await this.sendToTab(tabId, { type: "HIDE_FOR_TOOL_USE", at });
+  }
+
+  async showAfterCapture(tabId: number): Promise<void> {
+    if (!this.activeTabs.has(tabId)) return;
+    await this.sendToTab(tabId, { type: "SHOW_AFTER_TOOL_USE" });
+  }
+
+  async moveCursor(
+    tabId: number,
+    x: number,
+    y: number,
+    options: { pressed?: boolean; label?: string } = {}
+  ): Promise<void> {
+    if (!this.activeTabs.has(tabId)) return;
+    await this.sendToTab(tabId, {
+      type: "UPDATE_PHANTOM_CURSOR",
+      x,
+      y,
+      pressed: options.pressed,
+      label: options.label
+    });
+  }
+}

@@ -1,0 +1,1010 @@
+import {
+  extractDomain,
+  redactSensitiveUrl,
+  type ConsoleMessageEntry,
+  type JsDialogInfo,
+  type NetworkRequestEntry
+} from "@browsme/shared";
+import {
+  computeScaledDimensions,
+  getKeyDefinition,
+  parseKeySequence,
+  parseModifierString,
+  screenshotToViewportCoord,
+  type KeyDefinition
+} from "./cdpKeymap.js";
+
+const MAX_BUFFER_ITEMS = 500;
+const MAX_BASE64_CHARS = 1_398_100;
+
+export interface ScreenshotResult {
+  base64: string;
+  format: "png" | "jpeg";
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  scale: number;
+}
+
+export interface ScreenshotMetrics {
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  scale: number;
+}
+
+export interface BeforeunloadOutcome {
+  action: "accepted" | "dismissed";
+  url: string;
+  timestamp: number;
+}
+
+export class CdpManager {
+  private attachedTabs = new Set<number>();
+  private attachPromises = new Map<number, Promise<void>>();
+  private consoleByTab = new Map<number, { domain: string; items: ConsoleMessageEntry[] }>();
+  private networkByTab = new Map<number, { domain: string; items: NetworkRequestEntry[] }>();
+  private dialogsByTab = new Map<number, JsDialogInfo>();
+  private beforeunloadPolicyByTab = new Map<number, "accept" | "dismiss">();
+  private beforeunloadOutcomeByTab = new Map<number, BeforeunloadOutcome>();
+  private screencastRefs = new Map<number, { count: number; stopTimer?: ReturnType<typeof setTimeout> }>();
+  private lastMetricsByTab = new Map<number, ScreenshotMetrics>();
+  private lastCursorByTab = new Map<number, [number, number]>();
+  private idleDetachTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  private autoDetachSeconds = 15;
+  private listenerRegistered = false;
+  private platform: "mac" | "other" = "mac";
+
+  constructor() {
+    this.detectPlatform();
+  }
+
+  private detectPlatform(): void {
+    chrome.runtime?.getPlatformInfo?.((info) => {
+      this.platform = info?.os === "mac" ? "mac" : "other";
+    });
+  }
+
+  initializeListeners(): void {
+    if (this.listenerRegistered) return;
+    this.listenerRegistered = true;
+
+    chrome.debugger.onEvent.addListener((source, method, params) => {
+      const tabId = source.tabId;
+      if (tabId === undefined) return;
+      this.handleDebuggerEvent(tabId, method, (params || {}) as Record<string, unknown>);
+    });
+
+    chrome.debugger.onDetach.addListener((source) => {
+      const tabId = source.tabId;
+      if (tabId === undefined) return;
+      this.attachedTabs.delete(tabId);
+      this.dialogsByTab.delete(tabId);
+      this.screencastRefs.delete(tabId);
+    });
+  }
+
+  private handleDebuggerEvent(
+    tabId: number,
+    method: string,
+    params: Record<string, unknown>
+  ): void {
+    if (method === "Runtime.consoleAPICalled") {
+      const args = Array.isArray(params.args) ? params.args : [];
+      let text = "";
+      for (const a of args as Array<{ value?: unknown; description?: string }>) {
+        if (text.length > 16384) break;
+        const piece = a.value !== undefined ? String(a.value) : a.description || "";
+        text += (text ? " " : "") + piece.slice(0, 16384);
+      }
+      const stack = params.stackTrace as
+        | { callFrames?: Array<{ url?: string; lineNumber?: number; columnNumber?: number }> }
+        | undefined;
+      const topFrame = stack?.callFrames?.[0];
+      const url = topFrame?.url ? redactSensitiveUrl(topFrame.url) : undefined;
+      const domain = url ? extractDomain(url) : "";
+      this.pushConsole(tabId, domain, {
+        id: `con_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type: String(params.type || "log"),
+        text,
+        timestamp: typeof params.timestamp === "number" ? params.timestamp : Date.now(),
+        url,
+        lineNumber: topFrame?.lineNumber,
+        columnNumber: topFrame?.columnNumber,
+        domain
+      });
+    } else if (method === "Runtime.exceptionThrown") {
+      const details = params.exceptionDetails as
+        | {
+            text?: string;
+            url?: string;
+            lineNumber?: number;
+            columnNumber?: number;
+            timestamp?: number;
+            exception?: { description?: string };
+            stackTrace?: {
+              callFrames?: Array<{
+                functionName?: string;
+                url?: string;
+                lineNumber?: number;
+                columnNumber?: number;
+              }>;
+            };
+          }
+        | undefined;
+      const url = details?.url ? redactSensitiveUrl(details.url) : undefined;
+      const domain = url ? extractDomain(url) : "";
+      const stackTrace = details?.stackTrace?.callFrames
+        ?.map(
+          (f) =>
+            `    at ${f.functionName || "<anonymous>"} (${redactSensitiveUrl(f.url || "")}:${f.lineNumber ?? 0}:${f.columnNumber ?? 0})`
+        )
+        .join("\n");
+      this.pushConsole(tabId, domain, {
+        id: `exc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        type: "exception",
+        text: details?.exception?.description || details?.text || "Uncaught exception",
+        timestamp: details?.timestamp ?? Date.now(),
+        url,
+        lineNumber: details?.lineNumber,
+        columnNumber: details?.columnNumber,
+        stackTrace,
+        domain
+      });
+    } else if (method === "Network.requestWillBeSent") {
+      const reqId = String(params.requestId || "");
+      const req = params.request as { url?: string; method?: string } | undefined;
+      const redirect = params.redirectResponse as { status?: number } | undefined;
+      if (redirect) {
+        const existing = this.findLastNetwork(tabId, reqId);
+        if (existing) existing.status = redirect.status;
+      }
+      if (req?.url) {
+        const docUrl = typeof params.documentURL === "string" ? params.documentURL : req.url;
+        const domain = extractDomain(docUrl);
+        this.pushNetwork(tabId, domain, {
+          requestId: reqId,
+          url: redactSensitiveUrl(req.url),
+          method: String(req.method || "GET"),
+          resourceType: typeof params.type === "string" ? params.type : undefined,
+          timestamp: Date.now(),
+          domain
+        });
+      }
+    } else if (method === "Network.responseReceived") {
+      const reqId = String(params.requestId || "");
+      const resp = params.response as
+        | { status?: number; statusText?: string; mimeType?: string }
+        | undefined;
+      const entry = this.findLastNetwork(tabId, reqId);
+      if (entry && resp) {
+        entry.status = resp.status;
+        entry.statusText = resp.statusText;
+        entry.mimeType = resp.mimeType;
+      }
+    } else if (method === "Network.loadingFailed") {
+      const reqId = String(params.requestId || "");
+      const entry = this.findLastNetwork(tabId, reqId);
+      if (entry) {
+        const reasons = [
+          typeof params.errorText === "string" ? params.errorText : "",
+          params.canceled ? "canceled" : "",
+          typeof params.blockedReason === "string" ? `blocked (${params.blockedReason})` : ""
+        ].filter(Boolean);
+        entry.failure = reasons.join(", ") || "loading_failed";
+      }
+    } else if (method === "Page.javascriptDialogOpening") {
+      const dialogType = String(params.type || "alert") as JsDialogInfo["type"];
+      if (dialogType === "beforeunload") {
+        const policy = this.beforeunloadPolicyByTab.get(tabId) ?? "dismiss";
+        const accept = policy === "accept";
+        this.beforeunloadPolicyByTab.delete(tabId);
+        this.beforeunloadOutcomeByTab.set(tabId, {
+          action: accept ? "accepted" : "dismissed",
+          url: typeof params.url === "string" ? params.url : "",
+          timestamp: Date.now()
+        });
+        chrome.debugger.sendCommand(
+          { tabId },
+          "Page.handleJavaScriptDialog",
+          { accept },
+          () => {
+            void chrome.runtime.lastError;
+          }
+        );
+      } else {
+        this.dialogsByTab.set(tabId, {
+          tabId,
+          type: dialogType,
+          message: String(params.message || ""),
+          defaultPrompt: typeof params.defaultPrompt === "string" ? params.defaultPrompt : undefined,
+          url: typeof params.url === "string" ? params.url : "",
+          openedAt: Date.now()
+        });
+      }
+    } else if (method === "Page.javascriptDialogClosed") {
+      this.dialogsByTab.delete(tabId);
+    } else if (method === "Page.frameNavigated") {
+      const frame = params.frame as { parentId?: string; url?: string } | undefined;
+      if (frame && !frame.parentId && frame.url) {
+        const newDomain = extractDomain(frame.url);
+        const curCon = this.consoleByTab.get(tabId);
+        if (curCon && curCon.domain && newDomain && curCon.domain !== newDomain) {
+          this.consoleByTab.delete(tabId);
+        }
+        const curNet = this.networkByTab.get(tabId);
+        if (curNet && curNet.domain && newDomain && curNet.domain !== newDomain) {
+          this.networkByTab.delete(tabId);
+        }
+      }
+    }
+  }
+
+  private findLastNetwork(tabId: number, requestId: string): NetworkRequestEntry | undefined {
+    const items = this.networkByTab.get(tabId)?.items;
+    if (!items) return undefined;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i]?.requestId === requestId) return items[i];
+    }
+    return undefined;
+  }
+
+  private pushConsole(tabId: number, domain: string, entry: ConsoleMessageEntry): void {
+    let bucket = this.consoleByTab.get(tabId);
+    if (!bucket) {
+      bucket = { domain, items: [] };
+      this.consoleByTab.set(tabId, bucket);
+    } else if (domain && !bucket.domain) {
+      bucket.domain = domain;
+    }
+    bucket.items.push(entry);
+    if (bucket.items.length > MAX_BUFFER_ITEMS) {
+      bucket.items.splice(0, bucket.items.length - MAX_BUFFER_ITEMS);
+    }
+  }
+
+  private pushNetwork(tabId: number, domain: string, entry: NetworkRequestEntry): void {
+    let bucket = this.networkByTab.get(tabId);
+    if (!bucket) {
+      bucket = { domain, items: [] };
+      this.networkByTab.set(tabId, bucket);
+    } else if (domain && !bucket.domain) {
+      bucket.domain = domain;
+    }
+    bucket.items.push(entry);
+    if (bucket.items.length > MAX_BUFFER_ITEMS) {
+      bucket.items.splice(0, bucket.items.length - MAX_BUFFER_ITEMS);
+    }
+  }
+
+  setBeforeunloadPolicy(tabId: number, policy: "accept" | "dismiss"): void {
+    this.beforeunloadPolicyByTab.set(tabId, policy);
+  }
+
+  consumeBeforeunloadOutcome(tabId: number): BeforeunloadOutcome | undefined {
+    const out = this.beforeunloadOutcomeByTab.get(tabId);
+    this.beforeunloadOutcomeByTab.delete(tabId);
+    return out;
+  }
+
+  getLastScreenshotMetrics(tabId: number): ScreenshotMetrics | undefined {
+    return this.lastMetricsByTab.get(tabId);
+  }
+
+  resolveCoordinate(
+    tabId: number,
+    coord: [number, number],
+    space: "viewport" | "screenshot" = "viewport"
+  ): [number, number] {
+    if (space !== "screenshot") return coord;
+    const metrics = this.lastMetricsByTab.get(tabId);
+    if (!metrics || metrics.scale <= 0) return coord;
+    return screenshotToViewportCoord(coord[0], coord[1], metrics.scale);
+  }
+
+  getCursorPosition(tabId: number): [number, number] {
+    return this.lastCursorByTab.get(tabId) ?? [0, 0];
+  }
+
+  getConsoleMessages(tabId: number, clear = false): ConsoleMessageEntry[] {
+    const items = [...(this.consoleByTab.get(tabId)?.items ?? [])];
+    if (clear) this.consoleByTab.delete(tabId);
+    return items;
+  }
+
+  clearConsoleMessages(tabId: number): void {
+    this.consoleByTab.delete(tabId);
+  }
+
+  getNetworkRequests(tabId: number, clear = false): NetworkRequestEntry[] {
+    const items = [...(this.networkByTab.get(tabId)?.items ?? [])];
+    if (clear) this.networkByTab.delete(tabId);
+    return items;
+  }
+
+  clearNetworkRequests(tabId: number): void {
+    this.networkByTab.delete(tabId);
+  }
+
+  getOpenDialogs(tabId?: number): JsDialogInfo[] {
+    if (tabId !== undefined) {
+      const d = this.dialogsByTab.get(tabId);
+      return d ? [d] : [];
+    }
+    return Array.from(this.dialogsByTab.values());
+  }
+
+  setAutoDetachSeconds(seconds: number): void {
+    this.autoDetachSeconds = Math.max(0, Number.isFinite(seconds) ? seconds : 15);
+    if (this.autoDetachSeconds === 0) {
+      for (const timer of this.idleDetachTimers.values()) clearTimeout(timer);
+      this.idleDetachTimers.clear();
+    }
+  }
+
+  private clearIdleDetachTimer(tabId: number): void {
+    const t = this.idleDetachTimers.get(tabId);
+    if (t) {
+      clearTimeout(t);
+      this.idleDetachTimers.delete(tabId);
+    }
+  }
+
+  private touchTabActivity(tabId: number): void {
+    this.clearIdleDetachTimer(tabId);
+    if (this.autoDetachSeconds <= 0) return;
+    const timer = setTimeout(() => {
+      this.idleDetachTimers.delete(tabId);
+      void this.detach(tabId);
+    }, this.autoDetachSeconds * 1000);
+    this.idleDetachTimers.set(tabId, timer);
+  }
+
+  cleanupTab(tabId: number): void {
+    this.clearIdleDetachTimer(tabId);
+    this.attachedTabs.delete(tabId);
+    this.attachPromises.delete(tabId);
+    this.consoleByTab.delete(tabId);
+    this.networkByTab.delete(tabId);
+    this.dialogsByTab.delete(tabId);
+    this.beforeunloadPolicyByTab.delete(tabId);
+    this.beforeunloadOutcomeByTab.delete(tabId);
+    this.screencastRefs.delete(tabId);
+    this.lastMetricsByTab.delete(tabId);
+    this.lastCursorByTab.delete(tabId);
+  }
+
+  async attach(tabId: number): Promise<void> {
+    this.initializeListeners();
+    if (this.attachedTabs.has(tabId)) {
+      this.touchTabActivity(tabId);
+      return;
+    }
+
+    const inflight = this.attachPromises.get(tabId);
+    if (inflight) return inflight;
+
+    const promise = (async () => {
+      try {
+        await chrome.debugger.attach({ tabId }, "1.3");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.toLowerCase().includes("already attached")) {
+          throw err;
+        }
+      }
+      this.attachedTabs.add(tabId);
+      this.touchTabActivity(tabId);
+      await Promise.allSettled([
+        this.rawCommand(tabId, "Page.enable"),
+        this.rawCommand(tabId, "Runtime.enable"),
+        this.rawCommand(tabId, "Network.enable"),
+        this.rawCommand(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true })
+      ]);
+    })().finally(() => {
+      this.attachPromises.delete(tabId);
+    });
+
+    this.attachPromises.set(tabId, promise);
+    return promise;
+  }
+
+  async detach(tabId: number): Promise<void> {
+    this.clearIdleDetachTimer(tabId);
+    if (!this.attachedTabs.has(tabId)) return;
+    this.attachedTabs.delete(tabId);
+    try {
+      await chrome.debugger.detach({ tabId });
+    } catch {
+      // Ignore already detached
+    }
+  }
+
+  async detachAll(): Promise<void> {
+    for (const timer of this.idleDetachTimers.values()) clearTimeout(timer);
+    this.idleDetachTimers.clear();
+    const ids = Array.from(this.attachedTabs);
+    await Promise.allSettled(ids.map((id) => this.detach(id)));
+  }
+
+  private rawCommand<T = Record<string, unknown>>(
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>
+  ): Promise<T> {
+    return new Promise((resolve, reject) => {
+      chrome.debugger.sendCommand({ tabId }, method, params, (result) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+        } else {
+          resolve((result || {}) as T);
+        }
+      });
+    });
+  }
+
+  async sendCommand<T = Record<string, unknown>>(
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>
+  ): Promise<T> {
+    await this.attach(tabId);
+    this.touchTabActivity(tabId);
+    try {
+      return await this.rawCommand<T>(tabId, method, params);
+    } catch (err) {
+      const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+      if (msg.includes("not attached") || msg.includes("detached")) {
+        this.attachedTabs.delete(tabId);
+        await this.attach(tabId);
+        return await this.rawCommand<T>(tabId, method, params);
+      }
+      throw err;
+    }
+  }
+
+  private async isForegroundTab(tabId: number): Promise<boolean> {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab?.active) return false;
+      const win = await chrome.windows.get(tab.windowId);
+      return Boolean(win?.focused && win.state !== "minimized");
+    } catch {
+      return true;
+    }
+  }
+
+  // Wake up compositor on background tabs using minimal screencast frames
+  private async startBackgroundDrawing(tabId: number): Promise<() => void> {
+    const existing = this.screencastRefs.get(tabId) ?? { count: 0 };
+    if (existing.stopTimer) {
+      clearTimeout(existing.stopTimer);
+      existing.stopTimer = undefined;
+    }
+    existing.count += 1;
+    this.screencastRefs.set(tabId, existing);
+
+    if (existing.count === 1) {
+      await this.rawCommand(tabId, "Page.startScreencast", {
+        format: "jpeg",
+        quality: 1,
+        maxWidth: 16,
+        maxHeight: 16,
+        everyNthFrame: 30
+      }).catch(() => {});
+    }
+
+    return () => {
+      const rec = this.screencastRefs.get(tabId);
+      if (!rec) return;
+      rec.count = Math.max(0, rec.count - 1);
+      if (rec.count === 0) {
+        rec.stopTimer = setTimeout(() => {
+          this.screencastRefs.delete(tabId);
+          void this.rawCommand(tabId, "Page.stopScreencast", {}).catch(() => {});
+        }, 400);
+      }
+    };
+  }
+
+  private async drawTabPulse(tabId: number): Promise<void> {
+    await this.rawCommand(tabId, "Page.captureScreenshot", {
+      format: "jpeg",
+      quality: 1,
+      captureBeyondViewport: false,
+      fromSurface: true
+    }).catch(() => {});
+  }
+
+  async click(
+    tabId: number,
+    x: number,
+    y: number,
+    options: { button?: "left" | "right" | "middle"; clickCount?: number; modifiers?: string } = {}
+  ): Promise<void> {
+    const button = options.button ?? "left";
+    const clickCount = options.clickCount ?? 1;
+    const modifiers = parseModifierString(options.modifiers);
+    const buttons = button === "right" ? 2 : button === "middle" ? 4 : 1;
+    this.lastCursorByTab.set(tabId, [x, y]);
+
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x,
+      y,
+      modifiers
+    });
+
+    for (let i = 1; i <= clickCount; i++) {
+      await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x,
+        y,
+        button,
+        buttons,
+        clickCount: i,
+        modifiers
+      });
+      await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x,
+        y,
+        button,
+        buttons: 0,
+        clickCount: i,
+        modifiers
+      });
+    }
+  }
+
+  async mouseDown(
+    tabId: number,
+    x: number,
+    y: number,
+    options: { button?: "left" | "right" | "middle"; modifiers?: string } = {}
+  ): Promise<void> {
+    const button = options.button ?? "left";
+    const modifiers = parseModifierString(options.modifiers);
+    const buttons = button === "right" ? 2 : button === "middle" ? 4 : 1;
+    this.lastCursorByTab.set(tabId, [x, y]);
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x,
+      y,
+      modifiers
+    });
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x,
+      y,
+      button,
+      buttons,
+      clickCount: 1,
+      modifiers
+    });
+  }
+
+  async mouseUp(
+    tabId: number,
+    x: number,
+    y: number,
+    options: { button?: "left" | "right" | "middle"; modifiers?: string } = {}
+  ): Promise<void> {
+    const button = options.button ?? "left";
+    const modifiers = parseModifierString(options.modifiers);
+    this.lastCursorByTab.set(tabId, [x, y]);
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x,
+      y,
+      button,
+      buttons: 0,
+      clickCount: 1,
+      modifiers
+    });
+  }
+
+  async move(tabId: number, x: number, y: number): Promise<void> {
+    this.lastCursorByTab.set(tabId, [x, y]);
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x,
+      y
+    });
+  }
+
+  async drag(
+    tabId: number,
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number,
+    modifiersStr?: string
+  ): Promise<void> {
+    const modifiers = parseModifierString(modifiersStr);
+    this.lastCursorByTab.set(tabId, [startX, startY]);
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: startX,
+      y: startY,
+      modifiers
+    });
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: startX,
+      y: startY,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+      modifiers
+    });
+
+    const steps = 10;
+    for (let i = 1; i <= steps; i++) {
+      const ix = Math.round(startX + ((endX - startX) * i) / steps);
+      const iy = Math.round(startY + ((endY - startY) * i) / steps);
+      await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: ix,
+        y: iy,
+        button: "left",
+        buttons: 1,
+        modifiers
+      });
+    }
+
+    this.lastCursorByTab.set(tabId, [endX, endY]);
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: endX,
+      y: endY,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+      modifiers
+    });
+  }
+
+  async scroll(
+    tabId: number,
+    x: number,
+    y: number,
+    direction: "up" | "down" | "left" | "right",
+    amount = 3
+  ): Promise<void> {
+    this.lastCursorByTab.set(tabId, [x, y]);
+    const stepPx = Math.max(1, Math.min(10, amount)) * 120;
+    const deltaX = direction === "left" ? -stepPx : direction === "right" ? stepPx : 0;
+    const deltaY = direction === "up" ? -stepPx : direction === "down" ? stepPx : 0;
+
+    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x,
+      y,
+      deltaX,
+      deltaY
+    });
+  }
+
+  private async keyDownOnly(
+    tabId: number,
+    def: KeyDefinition,
+    modifiers: number,
+    commands: string[] = []
+  ): Promise<void> {
+    await this.sendCommand(tabId, "Input.dispatchKeyEvent", {
+      type: def.text && modifiers === 0 ? "keyDown" : "rawKeyDown",
+      key: def.key,
+      code: def.code,
+      windowsVirtualKeyCode: def.keyCode,
+      modifiers,
+      text: modifiers === 0 || modifiers === 8 ? def.text ?? "" : "",
+      unmodifiedText: def.text ?? "",
+      location: def.location ?? 0,
+      commands,
+      isKeypad: def.isKeypad ?? false
+    });
+  }
+
+  private async keyUpOnly(
+    tabId: number,
+    def: KeyDefinition,
+    modifiers: number
+  ): Promise<void> {
+    await this.sendCommand(tabId, "Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: def.key,
+      code: def.code,
+      windowsVirtualKeyCode: def.keyCode,
+      modifiers,
+      location: def.location ?? 0
+    });
+  }
+
+  private async dispatchSingleKey(
+    tabId: number,
+    def: KeyDefinition,
+    modifiers: number,
+    commands: string[] = []
+  ): Promise<void> {
+    await this.keyDownOnly(tabId, def, modifiers, commands);
+    await this.keyUpOnly(tabId, def, modifiers);
+  }
+
+  async typeText(tabId: number, text: string): Promise<void> {
+    for (const ch of text) {
+      if (ch === "\n" || ch === "\r") {
+        const enterDef = getKeyDefinition("Enter")!;
+        await this.dispatchSingleKey(tabId, enterDef, 0);
+        continue;
+      }
+      const def = getKeyDefinition(ch);
+      if (def) {
+        await this.dispatchSingleKey(tabId, def, def.shiftRequired ? 8 : 0);
+      } else {
+        await this.sendCommand(tabId, "Input.insertText", { text: ch });
+      }
+    }
+  }
+
+  async pressKeys(tabId: number, text: string, repeat = 1): Promise<void> {
+    const steps = parseKeySequence(text, this.platform);
+    const count = Math.max(1, Math.min(100, repeat));
+    for (let r = 0; r < count; r++) {
+      for (const step of steps) {
+        if (step.type === "text" && step.text) {
+          await this.sendCommand(tabId, "Input.insertText", { text: step.text });
+        } else if (step.keyInfo) {
+          await this.dispatchSingleKey(
+            tabId,
+            step.keyInfo,
+            step.modifiers,
+            step.commands
+          );
+        }
+      }
+    }
+  }
+
+  async holdKey(
+    tabId: number,
+    text: string,
+    durationSec: number,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const steps = parseKeySequence(text, this.platform);
+    const keyStep = steps.find((s) => s.keyInfo);
+    if (!keyStep?.keyInfo) {
+      throw new Error(`Invalid key '${text}' for hold_key.`);
+    }
+
+    const ms = Math.max(50, Math.min(10_000, Math.round(durationSec * 1000)));
+    await this.keyDownOnly(tabId, keyStep.keyInfo, keyStep.modifiers, keyStep.commands);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) return reject(new Error("Aborted"));
+        const t = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(t);
+          reject(new Error("Aborted"));
+        };
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    } finally {
+      await this.keyUpOnly(tabId, keyStep.keyInfo, keyStep.modifiers).catch(() => {});
+    }
+  }
+
+  private async getMainFrameUrl(tabId: number): Promise<string | undefined> {
+    try {
+      const tree = await this.sendCommand<{ frameTree?: { frame?: { url?: string } } }>(
+        tabId,
+        "Page.getFrameTree"
+      );
+      return tree.frameTree?.frame?.url;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async captureScreenshot(
+    tabId: number,
+    options: {
+      scale?: number;
+      clip?: { x: number; y: number; width: number; height: number };
+      format?: "png" | "jpeg";
+    } = {}
+  ): Promise<ScreenshotResult> {
+    await this.attach(tabId);
+    const fg = await this.isForegroundTab(tabId);
+    let stopDrawing: (() => void) | null = null;
+    if (!fg) {
+      stopDrawing = await this.startBackgroundDrawing(tabId);
+      await this.drawTabPulse(tabId);
+    }
+
+    try {
+      const originBefore = await this.getMainFrameUrl(tabId);
+
+      const layout = await this.sendCommand<{
+        cssLayoutViewport?: { clientWidth?: number; clientHeight?: number };
+        layoutViewport?: { clientWidth?: number; clientHeight?: number };
+      }>(tabId, "Page.getLayoutMetrics");
+
+      const viewportW =
+        layout.cssLayoutViewport?.clientWidth ??
+        layout.layoutViewport?.clientWidth ??
+        1280;
+      const viewportH =
+        layout.cssLayoutViewport?.clientHeight ??
+        layout.layoutViewport?.clientHeight ??
+        800;
+
+      const reqFormat = options.format ?? "png";
+      const captureParams: Record<string, unknown> = {
+        format: reqFormat,
+        fromSurface: true
+      };
+      if (options.clip) {
+        captureParams.clip = {
+          x: Math.max(0, options.clip.x),
+          y: Math.max(0, options.clip.y),
+          width: Math.max(1, options.clip.width),
+          height: Math.max(1, options.clip.height),
+          scale: 1
+        };
+      }
+
+      let shot = await this.sendCommand<{ data: string }>(
+        tabId,
+        "Page.captureScreenshot",
+        captureParams
+      );
+
+      // Verify tab did not navigate mid-capture
+      const originAfter = await this.getMainFrameUrl(tabId);
+      if (
+        originBefore &&
+        originAfter &&
+        extractDomain(originBefore) !== extractDomain(originAfter)
+      ) {
+        shot = await this.sendCommand<{ data: string }>(
+          tabId,
+          "Page.captureScreenshot",
+          captureParams
+        );
+      }
+
+      const baseW = options.clip ? Math.max(1, options.clip.width) : viewportW;
+      const baseH = options.clip ? Math.max(1, options.clip.height) : viewportH;
+      const targetDims = computeScaledDimensions(baseW, baseH, options.scale ?? 1, 1600);
+
+      const needsResize =
+        targetDims.effectiveScale < 0.99 || shot.data.length > MAX_BASE64_CHARS;
+
+      let outBase64 = shot.data;
+      let outFormat: "png" | "jpeg" = reqFormat;
+
+      if (needsResize && typeof OffscreenCanvas !== "undefined") {
+        const binary = atob(shot.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const blob = new Blob([bytes], { type: `image/${reqFormat}` });
+        const bitmap = await createImageBitmap(blob);
+
+        const canvas = new OffscreenCanvas(targetDims.width, targetDims.height);
+        const ctx = canvas.getContext("2d")!;
+        ctx.drawImage(bitmap, 0, 0, targetDims.width, targetDims.height);
+        bitmap.close();
+
+        let outBlob = await canvas.convertToBlob({ type: `image/${outFormat}`, quality: 0.85 });
+        outBase64 = await blobToBase64(outBlob);
+
+        if (outBase64.length > MAX_BASE64_CHARS) {
+          outFormat = "jpeg";
+          for (const q of [0.8, 0.65, 0.5]) {
+            outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: q });
+            outBase64 = await blobToBase64(outBlob);
+            if (outBase64.length <= MAX_BASE64_CHARS) break;
+          }
+        }
+      }
+
+      if (!options.clip) {
+        this.lastMetricsByTab.set(tabId, {
+          width: targetDims.width,
+          height: targetDims.height,
+          viewportWidth: viewportW,
+          viewportHeight: viewportH,
+          scale: targetDims.effectiveScale
+        });
+      }
+
+      return {
+        base64: outBase64,
+        format: outFormat,
+        width: targetDims.width,
+        height: targetDims.height,
+        viewportWidth: viewportW,
+        viewportHeight: viewportH,
+        scale: targetDims.effectiveScale
+      };
+    } finally {
+      stopDrawing?.();
+    }
+  }
+
+  async handleDialog(
+    tabId: number,
+    accept: boolean,
+    promptText?: string
+  ): Promise<void> {
+    await this.sendCommand(tabId, "Page.handleJavaScriptDialog", {
+      accept,
+      promptText
+    });
+    this.dialogsByTab.delete(tabId);
+  }
+
+  async evaluate(
+    tabId: number,
+    expression: string,
+    options: { awaitPromise?: boolean; returnByValue?: boolean; replMode?: boolean } = {}
+  ): Promise<{ value: unknown; error?: string }> {
+    const res = await this.sendCommand<{
+      result?: { type?: string; value?: unknown; description?: string; subtype?: string };
+      exceptionDetails?: {
+        text?: string;
+        exception?: { description?: string; value?: unknown };
+      };
+    }>(tabId, "Runtime.evaluate", {
+      expression,
+      awaitPromise: options.awaitPromise ?? true,
+      returnByValue: options.returnByValue ?? true,
+      replMode: options.replMode ?? true,
+      userGesture: true
+    });
+
+    if (res.exceptionDetails) {
+      const errMsg =
+        res.exceptionDetails.exception?.description ||
+        res.exceptionDetails.text ||
+        "Evaluation threw an error";
+      return { value: undefined, error: errMsg };
+    }
+
+    const r = res.result;
+    if (!r) return { value: undefined };
+    if (r.value !== undefined) return { value: r.value };
+    if (r.type === "undefined") return { value: undefined };
+    return { value: r.description ?? `[${r.type}]` };
+  }
+
+  async printToPdf(
+    tabId: number,
+    options: { landscape?: boolean; printBackground?: boolean; scale?: number } = {}
+  ): Promise<string> {
+    const res = await this.sendCommand<{ data: string }>(tabId, "Page.printToPDF", {
+      landscape: options.landscape ?? false,
+      printBackground: options.printBackground ?? true,
+      scale: options.scale ?? 1
+    });
+    return res.data;
+  }
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}

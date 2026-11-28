@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["chrome", "node"],
+    "noEmit": true,
+    "paths": {
+      "@browsme/shared": ["../shared/src/index.ts"],
+      "@browsme/bridge": ["../bridge/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "tests/**/*.ts", "vitest.config.ts"]
+}

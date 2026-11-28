@@ -1,0 +1,305 @@
+import type { BrowsmeSettings, FrameInfo, TabInfo, WindowInfo } from "@browsme/shared";
+
+export class TabManager {
+  private managedGroupId: number | null = null;
+
+  private mapTab(t: chrome.tabs.Tab): TabInfo {
+    return {
+      id: t.id ?? -1,
+      windowId: t.windowId,
+      groupId: t.groupId ?? -1,
+      index: t.index,
+      title: t.title ?? "",
+      url: t.url ?? "",
+      active: t.active,
+      pinned: t.pinned,
+      audible: Boolean(t.audible),
+      status: t.status,
+      favIconUrl: t.favIconUrl
+    };
+  }
+
+  async getContext(settings: BrowsmeSettings, preferredTabId?: number): Promise<{
+    tabs: TabInfo[];
+    windows: WindowInfo[];
+    activeTabId?: number;
+  }> {
+    const allTabs = await chrome.tabs.query({});
+    const allWindows = await chrome.windows.getAll({ populate: true });
+
+    let filtered = allTabs;
+    if (settings.accessScope === "tab_group") {
+      const groupId = await this.findManagedGroupId(settings);
+      if (groupId !== null) {
+        filtered = allTabs.filter((t) => t.groupId === groupId);
+      } else {
+        filtered = [];
+      }
+    }
+
+    const tabs = filtered.filter((t) => t.id !== undefined).map((t) => this.mapTab(t));
+    const windows: WindowInfo[] = allWindows
+      .filter((w) => w.id !== undefined)
+      .map((w) => ({
+        id: w.id!,
+        focused: w.focused,
+        state: w.state,
+        width: w.width,
+        height: w.height,
+        tabCount: w.tabs?.length ?? 0
+      }));
+
+    let activeTabId = preferredTabId;
+    if (activeTabId === undefined || !tabs.some((t) => t.id === activeTabId)) {
+      const focusedActive = tabs.find((t) => t.active);
+      activeTabId = focusedActive?.id ?? tabs[0]?.id;
+    }
+
+    return { tabs, windows, activeTabId };
+  }
+
+  async findManagedGroupId(settings: BrowsmeSettings): Promise<number | null> {
+    if (this.managedGroupId !== null) {
+      try {
+        await chrome.tabGroups.get(this.managedGroupId);
+        return this.managedGroupId;
+      } catch {
+        this.managedGroupId = null;
+      }
+    }
+    try {
+      const groups = await chrome.tabGroups.query({ title: settings.defaultGroupTitle });
+      if (groups[0]) {
+        this.managedGroupId = groups[0].id;
+        return this.managedGroupId;
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  }
+
+  async ensureTabInManagedGroup(tabId: number, settings: BrowsmeSettings): Promise<number> {
+    let groupId = await this.findManagedGroupId(settings);
+    if (groupId !== null) {
+      await chrome.tabs.group({ tabIds: [tabId], groupId });
+      return groupId;
+    }
+    groupId = await chrome.tabs.group({ tabIds: [tabId] });
+    await chrome.tabGroups.update(groupId, {
+      title: settings.defaultGroupTitle,
+      color: settings.defaultGroupColor
+    });
+    this.managedGroupId = groupId;
+    return groupId;
+  }
+
+  async resolveTabId(
+    requestedTabId: number | undefined,
+    settings: BrowsmeSettings
+  ): Promise<chrome.tabs.Tab> {
+    if (requestedTabId !== undefined) {
+      const tab = await chrome.tabs.get(requestedTabId);
+      if (!tab?.id) throw new Error(`Tab ${requestedTabId} not found.`);
+      if (settings.accessScope === "tab_group") {
+        const groupId = await this.findManagedGroupId(settings);
+        if (groupId !== null && tab.groupId !== groupId) {
+          throw new Error(
+            `Tab ${requestedTabId} is outside the '${settings.defaultGroupTitle}' tab group.`
+          );
+        }
+      }
+      return tab;
+    }
+
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (active?.id) {
+      if (settings.accessScope === "tab_group") {
+        const groupId = await this.findManagedGroupId(settings);
+        if (groupId === null || active.groupId === groupId) {
+          return active;
+        }
+        const groupTabs = await chrome.tabs.query({ groupId });
+        if (groupTabs[0]?.id) return groupTabs[0];
+      }
+      return active;
+    }
+
+    const anyTabs = await chrome.tabs.query({});
+    if (anyTabs[0]?.id) return anyTabs[0];
+    throw new Error("No open browser tabs available.");
+  }
+
+  async createTab(
+    settings: BrowsmeSettings,
+    options: { url?: string; active?: boolean; windowId?: number; group?: boolean } = {}
+  ): Promise<TabInfo> {
+    const createProps: chrome.tabs.CreateProperties = {
+      active: options.active ?? true
+    };
+    if (options.url) createProps.url = options.url;
+    if (options.windowId !== undefined) createProps.windowId = options.windowId;
+
+    const tab = await chrome.tabs.create(createProps);
+    if (!tab.id) throw new Error("Failed to create browser tab.");
+
+    const shouldGroup =
+      options.group === true ||
+      (options.group !== false &&
+        (settings.autoGroupNewTabs || settings.accessScope === "tab_group"));
+    if (shouldGroup) {
+      await this.ensureTabInManagedGroup(tab.id, settings);
+    }
+    const fresh = await chrome.tabs.get(tab.id);
+    return this.mapTab(fresh);
+  }
+
+  async closeTabs(tabIds: number[]): Promise<void> {
+    if (tabIds.length === 0) return;
+    await chrome.tabs.remove(tabIds);
+  }
+
+  async activateTab(tabId: number): Promise<TabInfo> {
+    const tab = await chrome.tabs.update(tabId, { active: true });
+    if (!tab) throw new Error(`Tab ${tabId} not found.`);
+    if (tab.windowId !== undefined) {
+      await chrome.windows.update(tab.windowId, { focused: true });
+    }
+    return this.mapTab(tab);
+  }
+
+  async groupTabs(
+    tabIds: number[],
+    options: { title?: string; color?: chrome.tabGroups.ColorEnum; ungroup?: boolean } = {}
+  ): Promise<number | null> {
+    if (options.ungroup) {
+      await chrome.tabs.ungroup(tabIds);
+      return null;
+    }
+    const groupId = await chrome.tabs.group({ tabIds });
+    if (options.title || options.color) {
+      await chrome.tabGroups.update(groupId, {
+        ...(options.title ? { title: options.title } : {}),
+        ...(options.color ? { color: options.color } : {})
+      });
+    }
+    return groupId;
+  }
+
+  async resizeWindow(
+    tabId: number,
+    options: { width?: number; height?: number; state?: chrome.windows.windowStateEnum }
+  ): Promise<WindowInfo> {
+    const tab = await chrome.tabs.get(tabId);
+    const updateProps: chrome.windows.UpdateInfo = {};
+    if (options.state) updateProps.state = options.state;
+    if (options.width !== undefined) updateProps.width = options.width;
+    if (options.height !== undefined) updateProps.height = options.height;
+
+    const win = await chrome.windows.update(tab.windowId, updateProps);
+    return {
+      id: win.id!,
+      focused: win.focused,
+      state: win.state,
+      width: win.width,
+      height: win.height,
+      tabCount: win.tabs?.length ?? 0
+    };
+  }
+
+  async listFrames(tabId: number): Promise<FrameInfo[]> {
+    const frames = await chrome.webNavigation.getAllFrames({ tabId });
+    if (!frames) return [];
+    return frames.map((f) => ({
+      frameId: f.frameId,
+      parentFrameId: f.parentFrameId,
+      url: f.url,
+      documentId: f.documentId,
+      errorOccurred: f.errorOccurred
+    }));
+  }
+
+  async ensureA11yScript(tabId: number, frameId = 0): Promise<void> {
+    const check = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      func: () => typeof window.__browsmeGenerateAccessibilityTree === "function"
+    });
+    if (check[0]?.result) return;
+
+    await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      files: ["content/accessibility-tree.js"]
+    });
+  }
+
+  async resolveElementCoordinate(
+    tabId: number,
+    ref: string,
+    frameId = 0
+  ): Promise<{ x: number; y: number; width: number; height: number }> {
+    await this.ensureA11yScript(tabId, frameId);
+    const res = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      func: (r: string) => {
+        if (typeof window.__browsmeResolveElement !== "function") {
+          return { found: false, error: "Accessibility helper not available." };
+        }
+        return window.__browsmeResolveElement(r, true);
+      },
+      args: [ref]
+    });
+
+    const resolved = res[0]?.result as
+      | { found: boolean; x?: number; y?: number; width?: number; height?: number; error?: string }
+      | undefined;
+
+    if (!resolved?.found || resolved.x === undefined || resolved.y === undefined) {
+      throw new Error(resolved?.error || `Element '${ref}' could not be resolved.`);
+    }
+
+    let finalX = resolved.x;
+    let finalY = resolved.y;
+
+    // If inside an iframe (frameId > 0), add parent iframe offsets up to top frame
+    if (frameId !== 0) {
+      const frames = await this.listFrames(tabId);
+      const frameMap = new Map(frames.map((f) => [f.frameId, f]));
+      let curId = frameId;
+      while (curId !== 0) {
+        const curFrame = frameMap.get(curId);
+        if (!curFrame) break;
+        const parentId = curFrame.parentFrameId;
+        if (parentId < 0) break;
+
+        const offsetRes = await chrome.scripting.executeScript({
+          target: { tabId, frameIds: [parentId] },
+          func: (childUrl: string) => {
+            const iframes = Array.from(document.querySelectorAll("iframe, frame"));
+            for (const f of iframes) {
+              const src = (f as HTMLIFrameElement).src;
+              if (src && childUrl.startsWith(src.split("#")[0] || "")) {
+                const rect = f.getBoundingClientRect();
+                return { left: Math.round(rect.left), top: Math.round(rect.top) };
+              }
+            }
+            return { left: 0, top: 0 };
+          },
+          args: [curFrame.url]
+        });
+        const offset = offsetRes[0]?.result as { left: number; top: number } | undefined;
+        if (offset) {
+          finalX += offset.left;
+          finalY += offset.top;
+        }
+        curId = parentId;
+      }
+    }
+
+    return {
+      x: finalX,
+      y: finalY,
+      width: resolved.width ?? 0,
+      height: resolved.height ?? 0
+    };
+  }
+}
