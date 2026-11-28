@@ -468,13 +468,35 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     category: "media",
     riskLevel: "sensitive",
     description:
-      "Upload one or more base64-encoded files directly into an <input type='file'> element referenced by ref.",
+      "Upload local files into an <input type='file'> or drag-and-drop coordinate. Prefer 'paths' (absolute local file paths via CDP DOM.setFileInputFiles — unlimited size, zero base64 overhead); inline base64 'files' are also supported via automatic chunked transfer (up to ~256 MB).",
     inputSchema: {
       type: "object",
       properties: {
         tabId: { type: "number", description: "Target tab ID." },
-        ref: { type: "string", description: "Element ref ID of the file input." },
+        ref: {
+          type: "string",
+          description: "Element ref ID of the file input or its wrapping <label>/button."
+        },
+        selector: {
+          type: "string",
+          description:
+            "CSS selector of the <input type='file'> element (optional fallback when ref is unavailable; pierces open shadow roots)."
+        },
+        coordinate: {
+          type: "array",
+          items: { type: "number" },
+          minItems: 2,
+          maxItems: 2,
+          description:
+            "Target [x, y] viewport coordinate for drag-and-drop upload when no file input ref/selector is targeted."
+        },
         frameId: { type: "number", description: "Target frameId (default 0)." },
+        paths: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Local file paths on disk attached directly via CDP DOM.setFileInputFiles (recommended; supports unlimited file sizes)."
+        },
         files: {
           type: "array",
           items: {
@@ -486,10 +508,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
             },
             required: ["name", "data"]
           },
-          description: "Files with base64 data."
+          description: "Base64-encoded files (with or without data URL prefix); automatically chunked."
         }
       },
-      required: ["ref", "files"]
+      required: []
     }
   },
   {
@@ -497,24 +519,29 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     category: "media",
     riskLevel: "sensitive",
     description:
-      "Upload a previously captured screenshot (by imageId) into a file input ref or drag-and-drop onto a page coordinate.",
+      "Upload a previously captured screenshot (by imageId) or a local image file (by filePath, unlimited size via CDP) into a file input (ref/selector) or drag-and-drop onto a page coordinate.",
     inputSchema: {
       type: "object",
       properties: {
         imageId: { type: "string", description: "Image ID returned by a prior screenshot/zoom call." },
+        filePath: {
+          type: "string",
+          description: "Local image file path on disk (attached directly via CDP; unlimited size)."
+        },
         tabId: { type: "number", description: "Target tab ID." },
-        ref: { type: "string", description: "Target file input ref (provide ref OR coordinate)." },
+        ref: { type: "string", description: "Target file input ref (provide ref, selector, or coordinate)." },
+        selector: { type: "string", description: "CSS selector of the target file input." },
         coordinate: {
           type: "array",
           items: { type: "number" },
           minItems: 2,
           maxItems: 2,
-          description: "Target [x, y] coordinate for drag-drop upload (provide ref OR coordinate)."
+          description: "Target [x, y] coordinate for drag-drop upload (provide ref, selector, or coordinate)."
         },
-        frameId: { type: "number", description: "Target frameId when using ref (default 0)." },
+        frameId: { type: "number", description: "Target frameId when using ref/selector (default 0)." },
         filename: { type: "string", description: "Filename to assign (default 'image.png')." }
       },
-      required: ["imageId"]
+      required: []
     }
   },
   {

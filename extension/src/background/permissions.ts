@@ -167,7 +167,9 @@ export class PermissionManager {
 
     const preview = previewProvider ? await previewProvider().catch(() => undefined) : undefined;
     const requestId = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const argsPreview = JSON.stringify(args).slice(0, 180);
+    const argsPreview = JSON.stringify(args, (_k, v) =>
+      typeof v === "string" && v.length > 200 ? `<string ${v.length} chars>` : v
+    ).slice(0, 180);
     const request: PendingPermissionRequest = {
       id: requestId,
       toolName: tool.name,

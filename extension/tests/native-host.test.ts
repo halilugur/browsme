@@ -1,13 +1,22 @@
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  BrowsmeBridgeServer,
   NativeHostSession,
   NativeMessageDecoder,
   computeUnpackedExtensionId,
   encodeNativeMessage
 } from "@browsme/bridge";
-import { TOOL_DEFINITIONS } from "@browsme/shared";
+import {
+  ChunkAssembler,
+  TOOL_DEFINITIONS,
+  isBridgeChunkMessage,
+  splitToBridgeChunks
+} from "@browsme/shared";
 
 describe("Chrome Native Messaging framing, embedded HTTP bridge, and extension ID calculation", () => {
   const cleanups: Array<() => Promise<void>> = [];
@@ -219,5 +228,154 @@ describe("Chrome Native Messaging framing, embedded HTTP bridge, and extension I
     const countAfterStop = pings.length;
     await new Promise((r) => setTimeout(r, 60));
     expect(pings.length).toBe(countAfterStop);
+  });
+
+  it("chunks >1MB NativeHostSession messages safely under Chrome's 1MB pipe limit and reassembles chunks", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const stderr = new PassThrough();
+    const decoder = new NativeMessageDecoder();
+    const hostToExtAssembler = new ChunkAssembler();
+    const rawFrameSizes: number[] = [];
+
+    output.on("data", (chunk: Buffer) => {
+      for (const raw of decoder.push(chunk)) {
+        const encoded = encodeNativeMessage(raw);
+        rawFrameSizes.push(encoded.length);
+        expect(encoded.length).toBeLessThan(1_048_576);
+
+        let msg: Record<string, unknown> | undefined;
+        if (isBridgeChunkMessage(raw)) {
+          const assembled = hostToExtAssembler.push(raw);
+          if (assembled.status === "complete") {
+            msg = assembled.payload as Record<string, unknown>;
+          }
+        } else {
+          msg = raw as Record<string, unknown>;
+        }
+
+        if (msg?.type === "tool_request") {
+          const args = msg.args as { files?: Array<{ data?: string }> };
+          const reply = {
+            type: "tool_response",
+            id: msg.id,
+            tool: msg.tool,
+            result: {
+              success: true,
+              output: "chunked ok",
+              data: { receivedChars: args.files?.[0]?.data?.length ?? 0 }
+            }
+          };
+          for (const frame of splitToBridgeChunks(reply, 128 * 1024)) {
+            input.write(encodeNativeMessage(frame));
+          }
+        }
+      }
+    });
+
+    const session = new NativeHostSession({
+      input,
+      output,
+      stderr,
+      host: "127.0.0.1",
+      port: 0,
+      heartbeatIntervalMs: 0
+    });
+    cleanups.push(() => session.stop());
+
+    const started = await session.start();
+    const hugeBase64 = "A".repeat(1_800_000);
+    const toolRes = (await fetch(`${started.httpUrl}/api/tool`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tool: "file_upload",
+        args: {
+          selector: "#up",
+          files: [{ name: "huge.bin", data: hugeBase64, mimeType: "application/octet-stream" }]
+        }
+      })
+    }).then((r) => r.json())) as {
+      success: boolean;
+      data?: { receivedChars?: number };
+    };
+
+    expect(toolRes.success).toBe(true);
+    expect(toolRes.data?.receivedChars).toBe(1_800_000);
+    expect(rawFrameSizes.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("handles ChunkAssembler out-of-order delivery, duplicate chunks, and bounds validation", () => {
+    const assembler = new ChunkAssembler(8192);
+    const payload = { hello: "world", list: [1, 2, 3, 4], text: "z".repeat(2500) };
+    const chunks = splitToBridgeChunks(payload, 1024);
+    expect(chunks.length).toBeGreaterThan(2);
+
+    // Deliver out of order with a duplicate index
+    for (let i = chunks.length - 1; i >= 1; i--) {
+      expect(assembler.push(chunks[i]!).status).toBe("pending");
+    }
+    expect(assembler.push(chunks[chunks.length - 1]!).status).toBe("pending");
+    const done = assembler.push(chunks[0]!);
+    expect(done.status).toBe("complete");
+    if (done.status === "complete") {
+      expect(done.payload).toEqual(payload);
+    }
+
+    // Reject invalid index / oversized chunk
+    expect(
+      assembler.push({ type: "chunk", chunkId: "bad", index: 2, total: 2, data: "x" }).status
+    ).toBe("error");
+    expect(
+      assembler.push({
+        type: "chunk",
+        chunkId: "big",
+        index: 0,
+        total: 1,
+        data: "x".repeat(9000)
+      }).status
+    ).toBe("error");
+  });
+
+  it("resolves local upload paths on bridge and rejects missing files before dispatch", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "browsme-upload-test-"));
+    cleanups.push(async () => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const tmpFile = path.join(tmpDir, "sample.txt");
+    fs.writeFileSync(tmpFile, "hello browsme");
+
+    const sent: Array<Record<string, unknown>> = [];
+    const bridge = new BrowsmeBridgeServer({ host: "127.0.0.1", port: 0, enableWebSocket: false });
+    cleanups.push(() => bridge.stop());
+
+    bridge.attachTransport({
+      kind: "native",
+      isOpen: true,
+      send(msg: unknown) {
+        const req = msg as Record<string, unknown>;
+        sent.push(req);
+        if (req.type === "tool_request") {
+          bridge.handleExtensionMessage({
+            type: "tool_response",
+            id: req.id,
+            tool: req.tool,
+            result: { success: true, data: req.args }
+          });
+        }
+      }
+    });
+
+    const rel = path.relative(process.cwd(), tmpFile);
+    const okRes = await bridge.callTool("file_upload", { ref: "ref_1", paths: [rel] });
+    expect(okRes.success).toBe(true);
+    expect((okRes.data as { paths: string[] }).paths[0]).toBe(tmpFile);
+    expect(sent).toHaveLength(1);
+
+    const missingRes = await bridge.callTool("file_upload", {
+      ref: "ref_1",
+      paths: [path.join(tmpDir, "does-not-exist.bin")]
+    });
+    expect(missingRes.success).toBe(false);
+    expect(missingRes.errorCode).toBe("invalid_arguments");
+    expect(sent).toHaveLength(1);
   });
 });

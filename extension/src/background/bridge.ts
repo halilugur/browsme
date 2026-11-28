@@ -1,9 +1,14 @@
 import {
+  ChunkAssembler,
+  DEFAULT_CHUNK_CHARS,
+  NATIVE_EXT_MAX_SINGLE_BYTES,
   TOOL_DEFINITIONS,
   createBridgeEvent,
   createToolError,
   createToolResponse,
+  isBridgeChunkMessage,
   parseBridgeMessage,
+  splitJsonToBridgeChunks,
   type BridgeOutgoingMessage,
   type BridgeStatus,
   type BrowsmeSettings,
@@ -28,6 +33,9 @@ export class BridgeManager {
   private manualNativeDisconnect = false;
   private nativeReconnectAttempt = 0;
   private currentSettings: BrowsmeSettings | null = null;
+  private nativeChunkAssembler = new ChunkAssembler();
+  private wsChunkAssembler = new ChunkAssembler();
+  private readonly textEncoder = new TextEncoder();
   private onStatusChange?: () => void;
 
   private status: BridgeStatus = {
@@ -124,6 +132,7 @@ export class BridgeManager {
       this.nativeReconnectTimer = null;
     }
     this.stopNativeHeartbeat();
+    this.nativeChunkAssembler.clear();
     if (this.nativePort) {
       const port = this.nativePort;
       this.nativePort = null;
@@ -237,7 +246,25 @@ export class BridgeManager {
       };
 
       socket.onmessage = (event) => {
-        void this.handleIncomingMessage(String(event.data), "websocket", (msg) =>
+        const rawText = String(event.data);
+        let payload: unknown = rawText;
+        try {
+          const parsed = JSON.parse(rawText) as unknown;
+          if (isBridgeChunkMessage(parsed)) {
+            const assembled = this.wsChunkAssembler.push(parsed);
+            if (assembled.status === "pending") return;
+            if (assembled.status === "error") {
+              this.sendWs(createBridgeEvent("protocol_error", { error: assembled.error }));
+              return;
+            }
+            payload = assembled.payload;
+          } else {
+            payload = parsed;
+          }
+        } catch {
+          payload = rawText;
+        }
+        void this.handleIncomingMessage(payload, "websocket", (msg) =>
           this.sendWs(msg)
         );
       };
@@ -251,6 +278,7 @@ export class BridgeManager {
       socket.onclose = () => {
         if (this.ws !== socket) return;
         this.stopHeartbeat();
+        this.wsChunkAssembler.clear();
         this.ws = null;
         this.status.websocket.state = "disconnected";
         this.emitStatus();
@@ -277,6 +305,7 @@ export class BridgeManager {
       this.reconnectTimer = null;
     }
     this.stopHeartbeat();
+    this.wsChunkAssembler.clear();
     if (this.ws) {
       const s = this.ws;
       this.ws = null;
@@ -336,11 +365,24 @@ export class BridgeManager {
     }
   }
 
+  private postNativeMessage(port: chrome.runtime.Port, msg: BridgeOutgoingMessage): void {
+    const json = JSON.stringify(msg);
+    if (this.textEncoder.encode(json).byteLength > NATIVE_EXT_MAX_SINGLE_BYTES) {
+      for (const chunk of splitJsonToBridgeChunks(json, DEFAULT_CHUNK_CHARS)) {
+        port.postMessage(chunk);
+      }
+      return;
+    }
+    port.postMessage(msg);
+  }
+
   broadcastEvent(event: string, payload: Record<string, unknown> = {}): void {
     const msg = createBridgeEvent(event, payload);
     this.sendWs(msg);
     try {
-      this.nativePort?.postMessage(msg);
+      if (this.nativePort) {
+        this.postNativeMessage(this.nativePort, msg);
+      }
     } catch {
       // Ignore native port error
     }
@@ -373,8 +415,25 @@ export class BridgeManager {
         this.nativePort = port;
         port.onMessage.addListener((raw) => {
           if (this.nativePort !== port) return;
-          if (raw && typeof raw === "object" && (raw as { type?: string }).type === "pong") {
-            const pong = raw as { httpUrl?: unknown; httpError?: unknown };
+          let msgRaw: unknown = raw;
+          if (isBridgeChunkMessage(msgRaw)) {
+            const assembled = this.nativeChunkAssembler.push(msgRaw);
+            if (assembled.status === "pending") return;
+            if (assembled.status === "error") {
+              this.postNativeMessage(
+                port,
+                createBridgeEvent("protocol_error", { error: assembled.error })
+              );
+              return;
+            }
+            msgRaw = assembled.payload;
+          }
+          if (
+            msgRaw &&
+            typeof msgRaw === "object" &&
+            (msgRaw as { type?: string }).type === "pong"
+          ) {
+            const pong = msgRaw as { httpUrl?: unknown; httpError?: unknown };
             this.status.native.state = "connected";
             this.status.native.lastPongAt = Date.now();
             this.nativeReconnectAttempt = 0;
@@ -386,12 +445,16 @@ export class BridgeManager {
             this.emitStatus();
             return;
           }
-          if (raw && typeof raw === "object" && (raw as { type?: string }).type === "ping") {
+          if (
+            msgRaw &&
+            typeof msgRaw === "object" &&
+            (msgRaw as { type?: string }).type === "ping"
+          ) {
             this.status.native.lastPongAt = Date.now();
           }
-          void this.handleIncomingMessage(raw, "native", (reply) => {
+          void this.handleIncomingMessage(msgRaw, "native", (reply) => {
             if (this.nativePort === port) {
-              port.postMessage(reply);
+              this.postNativeMessage(port, reply);
             }
           });
         });
@@ -401,6 +464,7 @@ export class BridgeManager {
           const lower = errMsg.toLowerCase();
           const missing = lower.includes("not found") || lower.includes("forbidden");
           this.stopNativeHeartbeat();
+          this.nativeChunkAssembler.clear();
           this.nativePort = null;
           this.status.native.httpUrl = undefined;
           this.status.native.state = missing ? "unavailable" : "disconnected";

@@ -996,6 +996,119 @@ export class CdpManager {
     });
     return res.data;
   }
+
+  async setFileInputFiles(
+    tabId: number,
+    uploadMarkerId: string,
+    files: string[]
+  ): Promise<void> {
+    await this.sendCommand(tabId, "DOM.enable");
+    const doc = await this.sendCommand<{ root?: { nodeId?: number } }>(
+      tabId,
+      "DOM.getDocument",
+      { depth: 1 }
+    );
+
+    if (doc.root?.nodeId) {
+      const queried = await this.sendCommand<{ nodeId?: number }>(tabId, "DOM.querySelector", {
+        nodeId: doc.root.nodeId,
+        selector: `[data-browsme-upload-id="${uploadMarkerId}"]`
+      });
+      if (queried.nodeId && queried.nodeId > 0) {
+        await this.sendCommand(tabId, "DOM.setFileInputFiles", {
+          nodeId: queried.nodeId,
+          files
+        });
+        return;
+      }
+    }
+
+    const deepDoc = await this.sendCommand<{ root?: CdpDomNode }>(tabId, "DOM.getDocument", {
+      depth: -1,
+      pierce: true
+    });
+    const matched = findCdpNodeByAttr(
+      deepDoc.root,
+      "data-browsme-upload-id",
+      uploadMarkerId
+    );
+    if (matched?.backendNodeId) {
+      await this.sendCommand(tabId, "DOM.setFileInputFiles", {
+        backendNodeId: matched.backendNodeId,
+        files
+      });
+      return;
+    }
+    if (matched?.nodeId && matched.nodeId > 0) {
+      await this.sendCommand(tabId, "DOM.setFileInputFiles", {
+        nodeId: matched.nodeId,
+        files
+      });
+      return;
+    }
+
+    throw new Error(`Marked file input '${uploadMarkerId}' not found in DOM.`);
+  }
+
+  async dispatchFileDrop(
+    tabId: number,
+    x: number,
+    y: number,
+    files: string[]
+  ): Promise<void> {
+    this.lastCursorByTab.set(tabId, [x, y]);
+    const dragData = { items: [], files, dragOperationsMask: 1 };
+    for (const type of ["dragEnter", "dragOver", "drop"] as const) {
+      await this.sendCommand(tabId, "Input.dispatchDragEvent", {
+        type,
+        x,
+        y,
+        data: dragData
+      });
+    }
+  }
+}
+
+interface CdpDomNode {
+  nodeId?: number;
+  backendNodeId?: number;
+  attributes?: string[];
+  children?: CdpDomNode[];
+  shadowRoots?: CdpDomNode[];
+  contentDocument?: CdpDomNode;
+}
+
+function findCdpNodeByAttr(
+  node: CdpDomNode | undefined,
+  attrName: string,
+  attrValue: string
+): CdpDomNode | undefined {
+  if (!node) return undefined;
+  const attrs = node.attributes;
+  if (Array.isArray(attrs)) {
+    for (let i = 0; i + 1 < attrs.length; i += 2) {
+      if (attrs[i] === attrName && attrs[i + 1] === attrValue) {
+        return node;
+      }
+    }
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      const hit = findCdpNodeByAttr(child, attrName, attrValue);
+      if (hit) return hit;
+    }
+  }
+  if (Array.isArray(node.shadowRoots)) {
+    for (const sr of node.shadowRoots) {
+      const hit = findCdpNodeByAttr(sr, attrName, attrValue);
+      if (hit) return hit;
+    }
+  }
+  if (node.contentDocument) {
+    const hit = findCdpNodeByAttr(node.contentDocument, attrName, attrValue);
+    if (hit) return hit;
+  }
+  return undefined;
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {

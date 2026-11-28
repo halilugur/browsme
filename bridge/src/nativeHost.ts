@@ -1,6 +1,13 @@
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import {
+  ChunkAssembler,
+  DEFAULT_CHUNK_CHARS,
+  NATIVE_HOST_MAX_SINGLE_BYTES,
+  isBridgeChunkMessage,
+  splitJsonToBridgeChunks
+} from "@browsme/shared";
 import { BrowsmeBridgeServer, type ExtensionTransport } from "./bridgeServer.js";
 import { NativeMessageDecoder, encodeNativeMessage } from "./nativeFraming.js";
 
@@ -29,6 +36,7 @@ export class NativeHostSession {
   private readonly bindRetryDelayMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly decoder = new NativeMessageDecoder();
+  private readonly chunkAssembler = new ChunkAssembler();
   private transport: ExtensionTransport | null = null;
   private open = false;
   private binding = false;
@@ -75,7 +83,7 @@ export class NativeHostSession {
 
   async start(): Promise<{ httpUrl: string | null; httpError?: string }> {
     this.open = true;
-    const output = this.output;
+    const self = this;
     const isTransportOpen = () => this.open;
     const closeSession = () => {
       this.open = false;
@@ -87,8 +95,7 @@ export class NativeHostSession {
         return isTransportOpen();
       },
       send(message: unknown) {
-        if (!isTransportOpen()) return;
-        output.write(encodeNativeMessage(message));
+        self.writeNativePayload(message);
       },
       close() {
         closeSession();
@@ -106,6 +113,7 @@ export class NativeHostSession {
   async stop(): Promise<void> {
     this.open = false;
     this.stopHeartbeat();
+    this.chunkAssembler.clear();
     this.input.off("data", this.onData);
     if (this.transport) {
       this.bridge.detachTransport(this.transport);
@@ -164,6 +172,18 @@ export class NativeHostSession {
 
   private handleDecodedMessage(raw: unknown): void {
     if (!raw || typeof raw !== "object") return;
+
+    if (isBridgeChunkMessage(raw)) {
+      const assembled = this.chunkAssembler.push(raw);
+      if (assembled.status === "pending") return;
+      if (assembled.status === "error") {
+        this.stderr.write(`[browsme-native-host] Chunk error: ${assembled.error}\n`);
+        return;
+      }
+      this.handleDecodedMessage(assembled.payload);
+      return;
+    }
+
     const msg = raw as Record<string, unknown>;
 
     if (msg.type === "ping") {
@@ -185,9 +205,25 @@ export class NativeHostSession {
     this.bridge.handleExtensionMessage(raw, (reply) => this.sendNative(reply));
   }
 
-  private sendNative(obj: unknown): void {
+  private writeNativePayload(obj: unknown): void {
     if (!this.open) return;
-    this.output.write(encodeNativeMessage(obj));
+    const json = JSON.stringify(obj);
+    const jsonBuf = Buffer.from(json, "utf8");
+    if (jsonBuf.length <= NATIVE_HOST_MAX_SINGLE_BYTES) {
+      const header = Buffer.allocUnsafe(4);
+      header.writeUInt32LE(jsonBuf.length, 0);
+      this.output.write(Buffer.concat([header, jsonBuf]));
+      return;
+    }
+
+    const chunks = splitJsonToBridgeChunks(json, DEFAULT_CHUNK_CHARS);
+    for (const chunk of chunks) {
+      this.output.write(encodeNativeMessage(chunk));
+    }
+  }
+
+  private sendNative(obj: unknown): void {
+    this.writeNativePayload(obj);
   }
 }
 

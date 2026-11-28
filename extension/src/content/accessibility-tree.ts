@@ -528,6 +528,7 @@ declare global {
   ): boolean {
     const tag = el.tagName.toLowerCase();
     if (["script", "style", "meta", "link", "title", "noscript"].includes(tag)) return false;
+    if (isFileInput(el)) return true;
     if (filter !== "all" && el.getAttribute("aria-hidden") === "true") return false;
     if (filter !== "all" && !isVisible(el)) return false;
     if (filter !== "all" && !hasRootRef) {
@@ -607,6 +608,12 @@ declare global {
           if (type) line += ` type=${quoteString(type)}`;
           const placeholder = el.getAttribute("placeholder");
           if (placeholder) line += ` placeholder=${quoteString(placeholder)}`;
+          if (isFileInput(el)) {
+            const accept = el.getAttribute("accept");
+            if (accept) line += ` accept=${quoteString(accept)}`;
+            if ((el as HTMLInputElement).multiple) line += " multiple";
+            if (!isVisible(el)) line += " (hidden)";
+          }
           lines.push(line);
 
           if (findNodes) {
@@ -660,11 +667,20 @@ declare global {
           }
         }
 
-        if ((el.tagName.toLowerCase() !== "select" || !isSensitiveField(el, redactMasked)) && el.children && depth < effectiveDepth) {
+        if ((el.tagName.toLowerCase() !== "select" || !isSensitiveField(el, redactMasked)) && depth < effectiveDepth) {
           const nextDepth = include ? depth + 1 : depth;
-          for (let i = 0; i < el.children.length; i++) {
-            const child = el.children[i];
-            if (child) visit(child, nextDepth);
+          if (el.children) {
+            for (let i = 0; i < el.children.length; i++) {
+              const child = el.children[i];
+              if (child) visit(child, nextDepth);
+            }
+          }
+          const sr = (el as HTMLElement).shadowRoot;
+          if (sr?.children) {
+            for (let i = 0; i < sr.children.length; i++) {
+              const child = sr.children[i];
+              if (child) visit(child, nextDepth);
+            }
           }
         }
       }

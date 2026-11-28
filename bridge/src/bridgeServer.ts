@@ -1,7 +1,12 @@
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+  ChunkAssembler,
   TOOL_DEFINITIONS,
+  isBridgeChunkMessage,
   type BridgeEventMessage,
   type BridgeHelloMessage,
   type BridgeToolResponse,
@@ -37,6 +42,7 @@ export class BrowsmeBridgeServer {
   private connectedAt: number | null = null;
   private pendingCalls = new Map<string, PendingCall>();
   private recentEvents: BridgeEventMessage[] = [];
+  private readonly chunkAssembler = new ChunkAssembler();
   private reqCounter = 0;
   private actualPort = 0;
   private isListening = false;
@@ -56,6 +62,7 @@ export class BrowsmeBridgeServer {
     this.server = http.createServer((req, res) => {
       void this.handleHttp(req, res);
     });
+    this.server.requestTimeout = 0;
 
     this.server.on("upgrade", (req, socket, head) => {
       this.handleUpgrade(req, socket, head);
@@ -90,6 +97,7 @@ export class BrowsmeBridgeServer {
     if (this.activeTransport !== transport) return;
     this.activeTransport = null;
     this.connectedAt = null;
+    this.chunkAssembler.clear();
     for (const [id, pending] of this.pendingCalls) {
       clearTimeout(pending.timer);
       pending.resolve({
@@ -151,6 +159,7 @@ export class BrowsmeBridgeServer {
 
   async stop(): Promise<void> {
     this.isListening = false;
+    this.chunkAssembler.clear();
     for (const [id, pending] of this.pendingCalls) {
       clearTimeout(pending.timer);
       pending.reject(new Error("Bridge server shutting down"));
@@ -164,11 +173,72 @@ export class BrowsmeBridgeServer {
     });
   }
 
+  private resolveLocalFile(rawPath: string): { ok: true; absPath: string } | { ok: false; error: string } {
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+      return { ok: false, error: "File path cannot be empty." };
+    }
+    const expanded =
+      trimmed === "~"
+        ? os.homedir()
+        : trimmed.startsWith("~/")
+          ? path.join(os.homedir(), trimmed.slice(2))
+          : trimmed;
+    const absPath = path.resolve(expanded);
+    try {
+      const stat = fs.statSync(absPath);
+      if (!stat.isFile()) {
+        return { ok: false, error: `Local path is not a file: '${absPath}'.` };
+      }
+      return { ok: true, absPath };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Local file not accessible '${absPath}': ${err instanceof Error ? err.message : String(err)}`
+      };
+    }
+  }
+
+  private normalizeLocalUploadArgs(
+    tool: string,
+    args: Record<string, unknown>
+  ): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+    if (tool === "file_upload" && Array.isArray(args.paths) && args.paths.length > 0) {
+      const resolvedPaths: string[] = [];
+      for (const entry of args.paths) {
+        if (typeof entry !== "string") {
+          return { ok: false, error: "Every entry in 'paths' must be a string file path." };
+        }
+        const resolved = this.resolveLocalFile(entry);
+        if (!resolved.ok) return resolved;
+        resolvedPaths.push(resolved.absPath);
+      }
+      return { ok: true, args: { ...args, paths: resolvedPaths } };
+    }
+
+    if (tool === "upload_image" && typeof args.filePath === "string" && args.filePath.trim()) {
+      const resolved = this.resolveLocalFile(args.filePath);
+      if (!resolved.ok) return resolved;
+      return { ok: true, args: { ...args, filePath: resolved.absPath } };
+    }
+
+    return { ok: true, args };
+  }
+
   async callTool(
     tool: string,
     args: Record<string, unknown> = {},
     options: { tabId?: number; timeoutMs?: number } = {}
   ): Promise<ToolResult> {
+    const normalized = this.normalizeLocalUploadArgs(tool, args);
+    if (!normalized.ok) {
+      return {
+        success: false,
+        error: normalized.error,
+        errorCode: "invalid_arguments"
+      };
+    }
+
     const transport = this.activeTransport;
     if (!transport || !transport.isOpen) {
       return {
@@ -181,7 +251,12 @@ export class BrowsmeBridgeServer {
 
     this.reqCounter += 1;
     const id = `req_${Date.now()}_${this.reqCounter}`;
-    const timeoutMs = Math.max(1000, Math.min(120_000, options.timeoutMs ?? 30_000));
+    const defaultTimeout =
+      tool === "file_upload" || tool === "upload_image" ? 120_000 : 30_000;
+    const timeoutMs = Math.max(
+      1000,
+      Math.min(600_000, options.timeoutMs ?? defaultTimeout)
+    );
 
     return new Promise<ToolResult>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -199,7 +274,7 @@ export class BrowsmeBridgeServer {
         type: "tool_request",
         id,
         tool,
-        args,
+        args: normalized.args,
         ...(options.tabId !== undefined ? { tabId: options.tabId } : {})
       });
     });
@@ -215,6 +290,15 @@ export class BrowsmeBridgeServer {
       }
     }
     if (!parsed || typeof parsed !== "object") return;
+
+    if (isBridgeChunkMessage(parsed)) {
+      const assembled = this.chunkAssembler.push(parsed);
+      if (assembled.status === "complete") {
+        this.handleExtensionMessage(assembled.payload, reply);
+      }
+      return;
+    }
+
     const msg = parsed as Record<string, unknown>;
 
     const sendReply =

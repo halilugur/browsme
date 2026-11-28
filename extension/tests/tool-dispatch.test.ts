@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BridgeOutgoingMessage } from "@browsme/shared";
+import { splitToBridgeChunks, type BridgeOutgoingMessage } from "@browsme/shared";
 import { BridgeManager } from "../src/background/bridge.js";
 import { CdpManager } from "../src/background/cdp.js";
 import { GifRecorder } from "../src/background/gifRecorder.js";
@@ -16,6 +16,8 @@ function installChromeMock() {
   const storageMem: Record<string, unknown> = {};
   const debuggerCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const debuggerListeners: Array<(source: { tabId?: number }, method: string, params?: Record<string, unknown>) => void> = [];
+  let lastUploadMarker = "browsme_test_marker";
+  let shadowFallbackDom = false;
 
   const mockTabs = [
     {
@@ -171,6 +173,16 @@ function installChromeMock() {
         if (fnSrc.includes("window.sessionStorage")) {
           return [{ result: { ok: true, items: { theme: "dark" } } }];
         }
+        if (fnSrc.includes("markFileInputForCdp") || (fnSrc.includes("data-browsme-upload-id") && fnSrc.includes("setAttribute"))) {
+          lastUploadMarker = String(opts.args?.[2] ?? "browsme_test_marker");
+          return [{ result: { ok: true, label: "#file-input" } }];
+        }
+        if (fnSrc.includes("removeAttribute") && fnSrc.includes("data-browsme-upload-id")) {
+          return [{ result: { count: 1, names: ["archive.zip"], totalBytes: 1024 } }];
+        }
+        if (fnSrc.includes("DataTransfer") && fnSrc.includes("dt.items.add")) {
+          return [{ result: { ok: true, count: 1, totalBytes: 12, tagName: "div" } }];
+        }
         return [{ result: { title: "Example", url: "https://example.com/app", text: "Hello Browsme", length: 13 } }];
       })
     },
@@ -199,6 +211,35 @@ function installChromeMock() {
             cb({ result: { type: "number", value: 42 } });
           } else if (method === "Page.printToPDF") {
             cb({ data: "JVBERi0xLjQ=" });
+          } else if (method === "DOM.getDocument") {
+            if (params?.pierce) {
+              cb({
+                root: {
+                  nodeId: 1,
+                  children: [
+                    {
+                      nodeId: 2,
+                      shadowRoots: [
+                        {
+                          nodeId: 3,
+                          children: [
+                            {
+                              nodeId: 4,
+                              backendNodeId: 909,
+                              attributes: ["type", "file", "data-browsme-upload-id", lastUploadMarker]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              });
+            } else {
+              cb({ root: { nodeId: 1 } });
+            }
+          } else if (method === "DOM.querySelector") {
+            cb({ nodeId: shadowFallbackDom ? 0 : 77 });
           } else {
             cb({});
           }
@@ -240,6 +281,9 @@ function installChromeMock() {
   return {
     mockTabs,
     debuggerCalls,
+    setShadowFallbackDom(enabled: boolean) {
+      shadowFallbackDom = enabled;
+    },
     emitCdpEvent(tabId: number, method: string, params: Record<string, unknown>) {
       for (const l of debuggerListeners) l({ tabId }, method, params);
     }
@@ -615,5 +659,119 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("uploads local paths via CDP DOM.setFileInputFiles (direct + Shadow DOM fallback) and coordinate drag-drop", async () => {
+    // Direct DOM match
+    const directRes = await registry.execute("file_upload", {
+      tabId: 101,
+      ref: "ref_file",
+      paths: ["/tmp/big-video.mp4"]
+    });
+    expect(directRes.success).toBe(true);
+    expect((directRes.data as { method: string }).method).toBe("cdp_setFileInputFiles");
+    expect(
+      env.debuggerCalls.some(
+        (c) =>
+          c.method === "DOM.setFileInputFiles" &&
+          c.params?.nodeId === 77 &&
+          Array.isArray(c.params?.files) &&
+          c.params.files[0] === "/tmp/big-video.mp4"
+      )
+    ).toBe(true);
+
+    // Shadow DOM / pierced fallback via backendNodeId
+    env.setShadowFallbackDom(true);
+    const shadowRes = await registry.execute("file_upload", {
+      tabId: 101,
+      selector: "#shadow-file",
+      paths: ["/tmp/shadow-bundle.zip"]
+    });
+    expect(shadowRes.success).toBe(true);
+    expect(
+      env.debuggerCalls.some(
+        (c) =>
+          c.method === "DOM.setFileInputFiles" &&
+          c.params?.backendNodeId === 909 &&
+          (c.params?.files as string[])[0] === "/tmp/shadow-bundle.zip"
+      )
+    ).toBe(true);
+
+    // Coordinate drag-and-drop with local file paths
+    const dropRes = await registry.execute("file_upload", {
+      tabId: 101,
+      coordinate: [320, 240],
+      paths: ["/tmp/drop.png"]
+    });
+    expect(dropRes.success).toBe(true);
+    expect(
+      env.debuggerCalls.some(
+        (c) => c.method === "Input.dispatchDragEvent" && c.params?.type === "drop"
+      )
+    ).toBe(true);
+  });
+
+  it("reassembles chunked nativePort incoming tool_request messages in BridgeManager", async () => {
+    const msgListeners: Array<(msg: unknown) => void> = [];
+    const posted: unknown[] = [];
+
+    const chromeGlobal = (globalThis as unknown as {
+      chrome: { runtime: Record<string, unknown> };
+    }).chrome;
+    chromeGlobal.runtime.connectNative = vi.fn(() => ({
+      postMessage: vi.fn((msg: { type?: string }) => {
+        posted.push(msg);
+        if (msg.type === "ping") {
+          setTimeout(() => {
+            for (const fn of [...msgListeners]) {
+              fn({ type: "pong", httpUrl: "http://127.0.0.1:9229" });
+            }
+          }, 0);
+        }
+      }),
+      disconnect: vi.fn(),
+      onMessage: {
+        addListener: (fn: (msg: unknown) => void) => msgListeners.push(fn),
+        removeListener: (fn: (msg: unknown) => void) => {
+          const i = msgListeners.indexOf(fn);
+          if (i >= 0) msgListeners.splice(i, 1);
+        }
+      },
+      onDisconnect: {
+        addListener: vi.fn(),
+        removeListener: vi.fn()
+      }
+    }));
+
+    const bm = new BridgeManager((t, a, s) => registry.execute(t, a, s));
+    const pingRes = await bm.pingNativeHost("com.browsme.host");
+    expect(pingRes.ok).toBe(true);
+
+    const chunks = splitToBridgeChunks(
+      {
+        type: "tool_request",
+        id: "chunked_req_1",
+        tool: "list_frames",
+        args: { tabId: 101, padding: "x".repeat(4000) }
+      },
+      1200
+    );
+    expect(chunks.length).toBeGreaterThan(2);
+
+    for (const chunk of chunks) {
+      for (const fn of [...msgListeners]) fn(chunk);
+    }
+
+    await vi.waitFor(() => {
+      const resp = posted.find(
+        (m) =>
+          typeof m === "object" &&
+          m !== null &&
+          (m as { type?: string; id?: string }).type === "tool_response" &&
+          (m as { id?: string }).id === "chunked_req_1"
+      ) as { result?: { success?: boolean; output?: string } } | undefined;
+      expect(resp?.result?.success).toBe(true);
+      expect(resp?.result?.output).toContain("frameId=2");
+    });
   });
 });

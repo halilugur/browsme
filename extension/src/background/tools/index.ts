@@ -389,7 +389,9 @@ export class ToolRegistry {
 
 function summarizeArgs(args: Record<string, unknown>): string {
   try {
-    const raw = JSON.stringify(args);
+    const raw = JSON.stringify(args, (_k, v) =>
+      typeof v === "string" && v.length > 200 ? `<string ${v.length} chars>` : v
+    );
     return raw.length > 140 ? raw.slice(0, 137) + "..." : raw;
   } catch {
     return "{}";

@@ -13,12 +13,16 @@ function headers(): Record<string, string> {
 async function main() {
   const argv = process.argv.slice(2);
   let outFile: string | undefined;
+  let timeoutMs: number | undefined;
   const positional: string[] = [];
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--out" && argv[i + 1]) {
       outFile = argv[++i];
+    } else if (arg === "--timeout" && argv[i + 1]) {
+      const parsed = Number(argv[++i]);
+      if (Number.isFinite(parsed) && parsed > 0) timeoutMs = parsed;
     } else {
       positional.push(arg);
     }
@@ -31,7 +35,7 @@ async function main() {
         "Usage:",
         "  browsme status",
         "  browsme tools",
-        "  browsme <toolName> ['{\"key\":\"value\"}'] [--out image.png]"
+        "  browsme <toolName> ['{\"key\":\"value\"}'] [--out image.png] [--timeout 120000]"
       ].join("\n")
     );
     return;
@@ -56,7 +60,11 @@ async function main() {
   const res = await fetch(`${baseUrl}/api/tool`, {
     method: "POST",
     headers: headers(),
-    body: JSON.stringify({ tool: cmd, args: rawArgs })
+    body: JSON.stringify({
+      tool: cmd,
+      args: rawArgs,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {})
+    })
   });
   const result = (await res.json()) as ToolResult;
 

@@ -56,6 +56,9 @@ node bridge/dist/cli.js <toolName> '{"arg":"value"}'
    Use `find` (`{"tool":"find","args":{"tabId":123,"query":"Create repository"}}`) when looking for a specific button/input, or `get_page_text` to read prose.
 3. **Interact reliably**:
    - Fill React/Vue inputs with `form_input`: `{"tool":"form_input","args":{"tabId":123,"ref":"ref_5","value":"my-value"}}`
+   - Upload local files without size limits via `file_upload` with `paths` (attached directly via CDP `DOM.setFileInputFiles`):
+     `{"tool":"file_upload","args":{"tabId":123,"ref":"ref_9","paths":["/path/to/file.zip"]}}`
+     You can also target inputs with CSS `selector` or drag-and-drop onto `coordinate: [x, y]` (or pass inline base64 `files`, automatically chunked over Native Messaging).
    - Click, type, press keys, scroll, wait, or screenshot with `computer`:
      - Click by ref: `{"tool":"computer","args":{"tabId":123,"action":"left_click","ref":"ref_8"}}`
      - Click by coordinate: `{"tool":"computer","args":{"tabId":123,"action":"left_click","coordinate":[520,340]}}`

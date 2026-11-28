@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+export const MAX_WS_PAYLOAD_BYTES = 256 * 1024 * 1024;
 
 export interface WsConnection {
   sendText(text: string): void;
@@ -114,7 +115,7 @@ export function acceptWebSocketUpgrade(
       } else if (payloadLen === 127) {
         if (buffer.length < offset + 8) return;
         const bigLen = buffer.readBigUInt64BE(offset);
-        if (bigLen > BigInt(64 * 1024 * 1024)) {
+        if (bigLen > BigInt(MAX_WS_PAYLOAD_BYTES)) {
           conn.close(1009, "Frame too large");
           return;
         }
