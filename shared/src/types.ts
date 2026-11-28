@@ -91,8 +91,8 @@ export const DEFAULT_SETTINGS: BrowsmeSettings = {
     showActionLabels: true,
     redactSensitiveFields: true,
     playNotificationSound: true,
-    autoHideAfterIdleMs: 4000,
-    autoDetachDebuggerSec: 15,
+    autoHideAfterIdleMs: 30_000,
+    autoDetachDebuggerSec: 60,
     autoCloseAgentTabsSec: 30
   }
 };

@@ -84,7 +84,7 @@ async function ensureKeepaliveAlarm(): Promise<void> {
 async function bootstrap(): Promise<void> {
   cdp.initializeListeners();
   const settings = await permissions.load();
-  cdp.setAutoDetachSeconds(settings.indicators.autoDetachDebuggerSec ?? 15);
+  cdp.setAutoDetachSeconds(settings.indicators.autoDetachDebuggerSec ?? 60);
   await shortcuts.load();
   bridge.applySettings(settings);
   await ensureKeepaliveAlarm();
@@ -142,8 +142,11 @@ chrome.webNavigation?.onCommitted?.addListener((details) => {
 });
 
 chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "complete" && workflowRecorder.isRecording()) {
-    void workflowRecorder.syncTabOnLoad(tabId);
+  if (changeInfo.status === "complete") {
+    void indicators.syncTabOnLoad(tabId);
+    if (workflowRecorder.isRecording()) {
+      void workflowRecorder.syncTabOnLoad(tabId);
+    }
   }
 });
 
@@ -189,7 +192,7 @@ chrome.runtime.onMessage.addListener((rawMsg, sender, sendResponse) => {
 
       case "UPDATE_SETTINGS": {
         const next = await permissions.updateSettings(msg.settings);
-        cdp.setAutoDetachSeconds(next.indicators.autoDetachDebuggerSec ?? 15);
+        cdp.setAutoDetachSeconds(next.indicators.autoDetachDebuggerSec ?? 60);
         bridge.applySettings(next);
         return next;
       }

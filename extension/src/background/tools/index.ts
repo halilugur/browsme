@@ -318,7 +318,9 @@ export class ToolRegistry {
       source !== "sidepanel" &&
       (def.category === "interaction" ||
         def.category === "dom" ||
-        toolName === "navigate");
+        toolName === "navigate" ||
+        toolName === "file_upload" ||
+        toolName === "upload_image");
 
     if (showVisuals && targetTabId !== undefined) {
       await this.deps.indicators.show(
@@ -353,7 +355,7 @@ export class ToolRegistry {
       this.activeControllers.delete(controller);
       if (this.activeControllers.size === 0) {
         if (showVisuals || this.deps.indicators.hasActiveIndicators()) {
-          this.scheduleIdleHide(settings.indicators.autoHideAfterIdleMs ?? 4000);
+          this.scheduleIdleHide(settings.indicators.autoHideAfterIdleMs ?? 30_000);
         }
         if (this.deps.tabs.hasAgentCreatedTabs()) {
           const closeSec = settings.indicators.autoCloseAgentTabsSec ?? 30;

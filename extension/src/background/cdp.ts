@@ -53,7 +53,7 @@ export class CdpManager {
   private lastMetricsByTab = new Map<number, ScreenshotMetrics>();
   private lastCursorByTab = new Map<number, [number, number]>();
   private idleDetachTimers = new Map<number, ReturnType<typeof setTimeout>>();
-  private autoDetachSeconds = 15;
+  private autoDetachSeconds = 60;
   private listenerRegistered = false;
   private platform: "mac" | "other" = "mac";
 
@@ -337,7 +337,7 @@ export class CdpManager {
   }
 
   setAutoDetachSeconds(seconds: number): void {
-    this.autoDetachSeconds = Math.max(0, Number.isFinite(seconds) ? seconds : 15);
+    this.autoDetachSeconds = Math.max(0, Number.isFinite(seconds) ? seconds : 60);
     if (this.autoDetachSeconds === 0) {
       for (const timer of this.idleDetachTimers.values()) clearTimeout(timer);
       this.idleDetachTimers.clear();

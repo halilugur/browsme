@@ -152,18 +152,36 @@ export class TabManager {
     options: { url?: string; active?: boolean; windowId?: number; group?: boolean } = {}
   ): Promise<TabInfo> {
     const createProps: chrome.tabs.CreateProperties = {
-      active: options.active ?? true
+      active: options.active ?? false
     };
     if (options.url) createProps.url = options.url;
-    if (options.windowId !== undefined) createProps.windowId = options.windowId;
-
-    const tab = await chrome.tabs.create(createProps);
-    if (!tab.id) throw new Error("Failed to create browser tab.");
 
     const shouldGroup =
       options.group === true ||
       (options.group !== false &&
         (settings.autoGroupNewTabs || settings.accessScope === "tab_group"));
+
+    let targetWindowId = options.windowId;
+    if (targetWindowId === undefined && shouldGroup) {
+      const groupId = await this.findManagedGroupId(settings);
+      if (groupId !== null) {
+        try {
+          const group = (await chrome.tabGroups.get(groupId)) as chrome.tabGroups.TabGroup & {
+            windowId?: number;
+          };
+          if (group?.windowId !== undefined) {
+            targetWindowId = group.windowId;
+          }
+        } catch {
+          // Ignore
+        }
+      }
+    }
+    if (targetWindowId !== undefined) createProps.windowId = targetWindowId;
+
+    const tab = await chrome.tabs.create(createProps);
+    if (!tab.id) throw new Error("Failed to create browser tab.");
+
     if (shouldGroup) {
       await this.ensureTabInManagedGroup(tab.id, settings);
     }
@@ -214,10 +232,13 @@ export class TabManager {
     return toClose;
   }
 
-  async activateTab(tabId: number): Promise<TabInfo> {
+  async activateTab(
+    tabId: number,
+    options: { focusWindow?: boolean } = {}
+  ): Promise<TabInfo> {
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (!tab) throw new Error(`Tab ${tabId} not found.`);
-    if (tab.windowId !== undefined) {
+    if (options.focusWindow === true && tab.windowId !== undefined) {
       await chrome.windows.update(tab.windowId, { focused: true });
     }
     return this.mapTab(tab);

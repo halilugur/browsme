@@ -275,7 +275,11 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       type: "object",
       properties: {
         url: { type: "string", description: "Initial URL to open (default chrome://newtab or about:blank)." },
-        active: { type: "boolean", description: "Whether to focus the newly created tab (default true)." },
+        active: {
+          type: "boolean",
+          description:
+            "Whether to focus/activate the newly created tab (default false — opens quietly in the background without stealing window focus; only pass true when the user explicitly asks to view the tab)."
+        },
         windowId: { type: "number", description: "Target window ID." },
         group: { type: "boolean", description: "Add to the Browsme tab group." }
       },
@@ -304,11 +308,16 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     name: "tabs_activate",
     category: "navigation",
     riskLevel: "write",
-    description: "Switch focus to a specific tab and its browser window.",
+    description: "Switch active tab (and optionally bring its browser window to focus).",
     inputSchema: {
       type: "object",
       properties: {
-        tabId: { type: "number", description: "Tab ID to activate." }
+        tabId: { type: "number", description: "Tab ID to activate." },
+        focusWindow: {
+          type: "boolean",
+          description:
+            "Also bring the Chrome window to the OS foreground (default false for agents, true from Side Panel)."
+        }
       },
       required: ["tabId"]
     }

@@ -45,9 +45,9 @@ node bridge/dist/cli.js <toolName> '{"arg":"value"}'
 
 ## 3. Recommended Automation Loop
 
-1. **Create your own tab in the `Browsme` tab group** so the user's personal tabs remain untouched (unless the user explicitly asks to inspect their current active tab):
+1. **Create your own tab quietly in the `Browsme` tab group** so the user's personal tabs and window focus remain untouched (`active` defaults to `false`; only pass `"active":true` if the user explicitly asks to switch to the tab):
    ```json
-   {"tool":"tabs_create","args":{"url":"https://example.com","active":true}}
+   {"tool":"tabs_create","args":{"url":"https://example.com","active":false}}
    ```
 2. **Wait briefly & inspect interactive elements** (`read_page` returns stable `ref_N` handles and viewport coordinates):
    ```json

@@ -495,12 +495,12 @@ function render(): void {
   const autoHideInp = el("input", {
     type: "number",
     min: "0",
-    value: String(Math.round((s.indicators.autoHideAfterIdleMs ?? 4000) / 1000))
+    value: String(Math.round((s.indicators.autoHideAfterIdleMs ?? 30_000) / 1000))
   });
   const autoDetachInp = el("input", {
     type: "number",
     min: "0",
-    value: String(s.indicators.autoDetachDebuggerSec ?? 15)
+    value: String(s.indicators.autoDetachDebuggerSec ?? 60)
   });
   const autoCloseInp = el("input", {
     type: "number",

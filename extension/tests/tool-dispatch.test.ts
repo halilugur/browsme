@@ -114,7 +114,7 @@ function installChromeMock() {
     },
     tabGroups: {
       query: vi.fn(async () => []),
-      get: vi.fn(async () => ({ id: 55 })),
+      get: vi.fn(async () => ({ id: 55, windowId: 1 })),
       update: vi.fn(async () => ({}))
     },
     webNavigation: {
@@ -773,5 +773,73 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
       expect(resp?.result?.success).toBe(true);
       expect(resp?.result?.output).toContain("frameId=2");
     });
+  });
+
+  it("opens agent tabs in the background without stealing window focus and keeps glow steady across clicks/reloads", async () => {
+    const chromeMock = (globalThis as unknown as {
+      chrome: {
+        tabs: {
+          create: ReturnType<typeof vi.fn>;
+          sendMessage: ReturnType<typeof vi.fn>;
+        };
+        windows: {
+          update: ReturnType<typeof vi.fn>;
+        };
+      };
+    }).chrome;
+
+    // 1. tabs_create defaults active=false so user focus is not stolen
+    const bgTab = await registry.execute("tabs_create", { url: "https://example.com/bg" }, "native");
+    expect(bgTab.success).toBe(true);
+    expect(chromeMock.tabs.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({ active: false, url: "https://example.com/bg" })
+    );
+    const bgTabId = (bgTab.data as { id: number }).id;
+
+    // 2. tabs_activate from agent switches tab WITHOUT calling windows.update(focused: true)
+    chromeMock.windows.update.mockClear();
+    const agentAct = await registry.execute("tabs_activate", { tabId: bgTabId }, "native");
+    expect(agentAct.success).toBe(true);
+    expect(chromeMock.windows.update).not.toHaveBeenCalled();
+
+    // 3. tabs_activate from sidepanel DOES focus the Chrome window
+    const panelAct = await registry.execute("tabs_activate", { tabId: bgTabId }, "sidepanel");
+    expect(panelAct.success).toBe(true);
+    expect(chromeMock.windows.update).toHaveBeenCalledWith(1, { focused: true });
+
+    // 4. left_click dodges banner without hiding glow; screenshot hides/restores capture overlay
+    chromeMock.tabs.sendMessage.mockClear();
+    const clickRes = await registry.execute(
+      "computer",
+      { action: "left_click", coordinate: [200, 120], tabId: bgTabId },
+      "native"
+    );
+    expect(clickRes.success).toBe(true);
+    const clickMsgTypes = chromeMock.tabs.sendMessage.mock.calls.map(
+      (c: unknown[]) => (c[1] as { type?: string }).type
+    );
+    expect(clickMsgTypes).toContain("DODGE_BANNER_FOR_POINTER");
+    expect(clickMsgTypes).not.toContain("HIDE_FOR_TOOL_USE");
+
+    chromeMock.tabs.sendMessage.mockClear();
+    const shotRes = await registry.execute(
+      "computer",
+      { action: "screenshot", tabId: bgTabId },
+      "native"
+    );
+    expect(shotRes.success).toBe(true);
+    const shotMsgTypes = chromeMock.tabs.sendMessage.mock.calls.map(
+      (c: unknown[]) => (c[1] as { type?: string }).type
+    );
+    expect(shotMsgTypes).toContain("HIDE_FOR_TOOL_USE");
+    expect(shotMsgTypes).toContain("SHOW_AFTER_TOOL_USE");
+
+    // 5. syncTabOnLoad restores SHOW_AGENT_INDICATORS after full navigation
+    chromeMock.tabs.sendMessage.mockClear();
+    await indicators.syncTabOnLoad(bgTabId);
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(
+      bgTabId,
+      expect.objectContaining({ type: "SHOW_AGENT_INDICATORS" })
+    );
   });
 });

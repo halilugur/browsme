@@ -208,7 +208,7 @@ export async function handleComputer(
       pressed: !isMoveOnly,
       label: action.replace(/_/g, " ")
     });
-    await ctx.indicators.hideForCapture(tabId, { x, y });
+    await ctx.indicators.dodgeForPointer(tabId, { x, y });
 
     const shouldInterceptPopups =
       action === "left_click" ||
@@ -241,8 +241,6 @@ export async function handleComputer(
     } catch (err) {
       await abortClickInterception(intercept);
       throw err;
-    } finally {
-      await ctx.indicators.showAfterCapture(tabId);
     }
 
     if (ctx.gifRecorder.isRecordingForTab(tabId)) {
@@ -301,12 +299,8 @@ export async function handleComputer(
     const modifiers = typeof args.modifiers === "string" ? args.modifiers : undefined;
 
     await ctx.indicators.moveCursor(tabId, sx, sy, { pressed: true, label: "Drag" });
-    await ctx.indicators.hideForCapture(tabId, { x: sx, y: sy });
-    try {
-      await ctx.cdp.drag(tabId, sx, sy, ex, ey, modifiers);
-    } finally {
-      await ctx.indicators.showAfterCapture(tabId);
-    }
+    await ctx.indicators.dodgeForPointer(tabId, { x: sx, y: sy });
+    await ctx.cdp.drag(tabId, sx, sy, ex, ey, modifiers);
     await ctx.indicators.moveCursor(tabId, ex, ey, { pressed: true, label: "Drop" });
 
     if (ctx.gifRecorder.isRecordingForTab(tabId)) {

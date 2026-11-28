@@ -57,6 +57,10 @@ export async function handleNavigate(
     await waitForTabComplete(tabId).catch(() => {});
   }
 
+  if (ctx.indicators.isTabActive(tabId)) {
+    await ctx.indicators.syncTabOnLoad(tabId);
+  }
+
   const beforeunloadOutcome = ctx.cdp.consumeBeforeunloadOutcome(tabId);
   const updated = await chrome.tabs.get(tabId);
   return {
@@ -111,7 +115,7 @@ export async function handleTabsCreate(
 
   const tab = await ctx.tabs.createTab(settings, {
     url,
-    active: args.active !== false,
+    active: args.active === true,
     windowId: typeof args.windowId === "number" ? args.windowId : undefined,
     group: typeof args.group === "boolean" ? args.group : undefined
   });
@@ -186,7 +190,10 @@ export async function handleTabsActivate(
       errorCode: "invalid_arguments"
     };
   }
-  const tab = await ctx.tabs.activateTab(tabId);
+  const focusWindow =
+    args.focusWindow === true ||
+    (args.focusWindow === undefined && ctx.source === "sidepanel");
+  const tab = await ctx.tabs.activateTab(tabId, { focusWindow });
   return {
     success: true,
     output: `Activated tab ${tab.id} (${tab.title || tab.url}).`,

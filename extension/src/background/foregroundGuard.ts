@@ -106,25 +106,16 @@ export async function finishClickInterception(
     .slice(0, 3);
   if (urls.length === 0) return [];
 
-  let isMinimized = false;
-  try {
-    const win = await chrome.windows.get(handle.windowId);
-    isMinimized = win?.state === "minimized";
-  } catch {
-    // Ignore
-  }
-
   const created: TabInfo[] = [];
-  for (let i = 0; i < urls.length; i++) {
-    const url = urls[i]!;
-    const active = !isMinimized && i === 0;
+  for (const url of urls) {
     try {
       const info = await tabs.createTab(settings, {
         url,
-        active,
+        active: false,
         windowId: handle.windowId,
         group: settings.autoGroupNewTabs || settings.accessScope === "tab_group"
       });
+      tabs.markAgentCreated(info.id);
       created.push(info);
     } catch {
       // Best-effort popup creation

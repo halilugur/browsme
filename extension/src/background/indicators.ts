@@ -11,6 +11,8 @@ export class IndicatorManager {
   private mainTabId: number | undefined;
   private staticGroupTabs = new Set<number>();
   private staticDismissed = false;
+  private lastSettings: BrowsmeSettings | null = null;
+  private lastBannerByTab = new Map<number, string | undefined>();
 
   private async sendToTab(tabId: number, msg: Record<string, unknown>): Promise<void> {
     try {
@@ -22,6 +24,10 @@ export class IndicatorManager {
 
   getMainTabId(): number | undefined {
     return this.mainTabId;
+  }
+
+  isTabActive(tabId: number): boolean {
+    return this.activeTabs.has(tabId);
   }
 
   isTabActiveOrInGroup(tabId: number): boolean {
@@ -36,6 +42,8 @@ export class IndicatorManager {
     this.activeTabs.add(tabId);
     this.mainTabId = tabId;
     this.staticDismissed = false;
+    this.lastSettings = settings;
+    this.lastBannerByTab.set(tabId, bannerText);
     await this.sendToTab(tabId, {
       type: "SHOW_AGENT_INDICATORS",
       options: {
@@ -66,8 +74,29 @@ export class IndicatorManager {
     }
   }
 
+  async syncTabOnLoad(tabId: number): Promise<void> {
+    if (this.activeTabs.has(tabId) && this.lastSettings) {
+      const s = this.lastSettings;
+      await this.sendToTab(tabId, {
+        type: "SHOW_AGENT_INDICATORS",
+        options: {
+          showGlowBorder: s.indicators.showGlowBorder,
+          showPhantomCursor: s.indicators.showPhantomCursor,
+          showActionLabels: s.indicators.showActionLabels,
+          bannerText: this.lastBannerByTab.get(tabId),
+          tabIcon: BROWSME_FAVICON_DATA_URL
+        }
+      });
+      return;
+    }
+    if (!this.staticDismissed && this.staticGroupTabs.has(tabId)) {
+      await this.sendToTab(tabId, { type: "SHOW_STATIC_INDICATOR" });
+    }
+  }
+
   async hide(tabId: number): Promise<void> {
     this.activeTabs.delete(tabId);
+    this.lastBannerByTab.delete(tabId);
     await this.sendToTab(tabId, { type: "HIDE_AGENT_INDICATORS" });
   }
 
@@ -76,6 +105,8 @@ export class IndicatorManager {
     const staticIds = Array.from(this.staticGroupTabs);
     this.activeTabs.clear();
     this.staticGroupTabs.clear();
+    this.lastBannerByTab.clear();
+    this.lastSettings = null;
     this.mainTabId = undefined;
     await Promise.allSettled([
       ...ids.map((id) => this.sendToTab(id, { type: "HIDE_AGENT_INDICATORS" })),
@@ -111,6 +142,11 @@ export class IndicatorManager {
   async showAfterCapture(tabId: number): Promise<void> {
     if (!this.activeTabs.has(tabId)) return;
     await this.sendToTab(tabId, { type: "SHOW_AFTER_TOOL_USE" });
+  }
+
+  async dodgeForPointer(tabId: number, at: { x: number; y: number }): Promise<void> {
+    if (!this.activeTabs.has(tabId)) return;
+    await this.sendToTab(tabId, { type: "DODGE_BANNER_FOR_POINTER", at });
   }
 
   async moveCursor(

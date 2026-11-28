@@ -745,6 +745,13 @@ declare global {
       sendResponse({ success: true });
       return false;
     }
+    if (msg.type === "DODGE_BANNER_FOR_POINTER") {
+      if (msg.at && typeof msg.at.x === "number" && typeof msg.at.y === "number") {
+        dodgeBannerIfNear(msg.at.x, msg.at.y);
+      }
+      sendResponse({ success: true });
+      return false;
+    }
     if (msg.type === "UPDATE_PHANTOM_CURSOR") {
       updateCursor(msg)
         .then(() => sendResponse({ success: true }))
