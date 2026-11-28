@@ -841,5 +841,42 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
       bgTabId,
       expect.objectContaining({ type: "SHOW_AGENT_INDICATORS" })
     );
+
+    // 6. form_input and file_upload move phantom cursor to action targets
+    chromeMock.tabs.sendMessage.mockClear();
+    const filled = await registry.execute(
+      "form_input",
+      { ref: "ref_1", value: "test@example.com", tabId: bgTabId },
+      "native"
+    );
+    expect(filled.success).toBe(true);
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(
+      bgTabId,
+      expect.objectContaining({
+        type: "UPDATE_PHANTOM_CURSOR",
+        x: 150,
+        y: 220,
+        pressed: true,
+        label: "Fill input"
+      })
+    );
+
+    chromeMock.tabs.sendMessage.mockClear();
+    const dropped = await registry.execute(
+      "file_upload",
+      { tabId: bgTabId, coordinate: [410, 290], paths: ["/tmp/asset.png"] },
+      "native"
+    );
+    expect(dropped.success).toBe(true);
+    expect(chromeMock.tabs.sendMessage).toHaveBeenCalledWith(
+      bgTabId,
+      expect.objectContaining({
+        type: "UPDATE_PHANTOM_CURSOR",
+        x: 410,
+        y: 290,
+        pressed: true,
+        label: "Drop file"
+      })
+    );
   });
 });

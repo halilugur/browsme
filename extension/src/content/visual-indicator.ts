@@ -25,6 +25,7 @@ declare global {
   let active = false;
   let staticActive = false;
   let hiddenForCapture = false;
+  let cursorMoved = false;
   let pillPosition: "top" | "bottom" = "top";
   let showGlow = true;
   let showBanner = false;
@@ -534,7 +535,7 @@ declare global {
       staticPillEl.dataset.unseen = cap;
     }
     if (cursorLayer) {
-      cursorLayer.style.display = active && showCursor ? "block" : "none";
+      cursorLayer.style.display = active && showCursor && cursorMoved ? "block" : "none";
       cursorLayer.dataset.unseen = cap;
     }
   }
@@ -580,6 +581,7 @@ declare global {
   function hideIndicators(): void {
     active = false;
     hiddenForCapture = false;
+    cursorMoved = false;
     suspendSilentAudio();
     setWantedFavicon(null);
     if (labelTimer) {
@@ -668,6 +670,17 @@ declare global {
     label?: string;
   }): Promise<void> {
     if (!active) showIndicators();
+    if (!cursorMoved) {
+      cursorMoved = true;
+      applyVisibility();
+      if (cursorEl) {
+        const startPos = lastCursorPos ?? {
+          x: Math.round(window.innerWidth / 2),
+          y: Math.round(window.innerHeight / 2)
+        };
+        globalThis.BrowsmeCursorMotion?.placeCursor(cursorEl, startPos);
+      }
+    }
     lastCursorPos = { x: msg.x, y: msg.y };
     dodgeBannerIfNear(msg.x, msg.y);
     if (!showCursor || !cursorEl || !cursorArrowEl) return;

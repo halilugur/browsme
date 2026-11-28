@@ -187,6 +187,14 @@ export async function handleFormInput(
 
   await ctx.tabs.ensureA11yScript(tabId, frameId);
 
+  const pos = await ctx.tabs.resolveElementCoordinate(tabId, ref, frameId).catch(() => null);
+  if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+    await ctx.indicators.moveCursor(tabId, pos.x, pos.y, {
+      pressed: true,
+      label: "Fill input"
+    });
+  }
+
   const res = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [frameId] },
     func: (targetRef: string, newValue: string | boolean | number) => {

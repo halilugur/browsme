@@ -115,7 +115,10 @@ async function markFileInputForCdp(
   frameId: number,
   target: InputTarget,
   markerId: string
-): Promise<{ ok: true; label: string } | { ok: false; errorCode: string; error: string }> {
+): Promise<
+  | { ok: true; label: string; point?: { x: number; y: number } }
+  | { ok: false; errorCode: string; error: string }
+> {
   const res = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [frameId] },
     func: (refArg: string, selectorArg: string, marker: string) => {
@@ -229,19 +232,35 @@ async function markFileInputForCdp(
       }
 
       input.setAttribute("data-browsme-upload-id", marker);
+      const rectOf = (node: Element | null | undefined) => {
+        if (!node) return undefined;
+        const r = node.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+        }
+        return undefined;
+      };
+      const forLabel = input.id
+        ? document.querySelector(`label[for="${CSS.escape(input.id)}"]`)
+        : null;
+      const point =
+        rectOf(input) ??
+        rectOf(forLabel) ??
+        rectOf(input.closest?.("label")) ??
+        rectOf(input.parentElement);
       const label = input.id
         ? `#${input.id}`
         : input.name
           ? `input[name="${input.name}"]`
           : refArg || selectorArg || 'input[type="file"]';
-      return { ok: true as const, label };
+      return { ok: true as const, label, point };
     },
     args: [target.ref ?? "", target.selector ?? "", markerId]
   });
 
   return (
     (res[0]?.result as
-      | { ok: true; label: string }
+      | { ok: true; label: string; point?: { x: number; y: number } }
       | { ok: false; errorCode: string; error: string }
       | undefined) ?? {
       ok: false,
@@ -314,6 +333,13 @@ async function uploadPathsToTarget(
     };
   }
 
+  if (marked.point) {
+    await ctx.indicators.moveCursor(tabId, marked.point.x, marked.point.y, {
+      pressed: true,
+      label: "Upload file"
+    });
+  }
+
   let stats = { count: paths.length, names: [] as string[], totalBytes: 0 };
   try {
     await ctx.cdp.setFileInputFiles(tabId, markerId, paths);
@@ -342,7 +368,8 @@ async function injectFilesToTarget(
   tabId: number,
   frameId: number,
   target: InputTarget,
-  files: FilePayload[]
+  files: FilePayload[],
+  ctx?: ToolContext
 ): Promise<ToolResult> {
   const totalChars = files.reduce((sum, f) => sum + f.data.length, 0);
   const useChunked = totalChars > SCRIPT_BASE64_CHUNK_CHARS;
@@ -478,13 +505,29 @@ async function injectFilesToTarget(
         input.files = dt.files;
         input.dispatchEvent(new Event("input", { bubbles: true }));
         input.dispatchEvent(new Event("change", { bubbles: true }));
-        return { ok: true, count: dt.files.length, totalBytes };
+        const rectOf = (node: Element | null | undefined) => {
+          if (!node) return undefined;
+          const r = node.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          }
+          return undefined;
+        };
+        const forLabel = input.id
+          ? document.querySelector(`label[for="${CSS.escape(input.id)}"]`)
+          : null;
+        const point =
+          rectOf(input) ??
+          rectOf(forLabel) ??
+          rectOf(input.closest?.("label")) ??
+          rectOf(input.parentElement);
+        return { ok: true, count: dt.files.length, totalBytes, point };
       },
       args: [target.ref ?? "", target.selector ?? "", metaOrFiles, uploadId]
     });
 
     const out = res[0]?.result as
-      | { ok: true; count: number; totalBytes?: number }
+      | { ok: true; count: number; totalBytes?: number; point?: { x: number; y: number } }
       | { ok: false; errorCode: string; error: string }
       | undefined;
 
@@ -494,6 +537,13 @@ async function injectFilesToTarget(
         error: out?.error || "File upload failed.",
         errorCode: (out?.errorCode as ToolResult["errorCode"]) || "tool_execution_failed"
       };
+    }
+
+    if (out.point && ctx) {
+      await ctx.indicators.moveCursor(tabId, out.point.x, out.point.y, {
+        pressed: true,
+        label: "Upload file"
+      });
     }
 
     const label = target.ref || target.selector || 'input[type="file"]';
@@ -520,8 +570,12 @@ async function dragDropFilesToCoordinate(
   tabId: number,
   x: number,
   y: number,
-  files: FilePayload[]
+  files: FilePayload[],
+  ctx?: ToolContext
 ): Promise<ToolResult> {
+  if (ctx) {
+    await ctx.indicators.moveCursor(tabId, x, y, { pressed: true, label: "Drop file" });
+  }
   const totalChars = files.reduce((sum, f) => sum + f.data.length, 0);
   const useChunked = totalChars > SCRIPT_BASE64_CHUNK_CHARS;
   const uploadId = useChunked ? await stageChunkedFilesInPage(tabId, undefined, files) : "";
@@ -733,6 +787,10 @@ export async function handleFileUpload(
 
   if (paths.length > 0) {
     if (!ref && !selector && coordinate) {
+      await ctx.indicators.moveCursor(tabId, coordinate[0], coordinate[1], {
+        pressed: true,
+        label: "Drop file"
+      });
       await ctx.cdp.dispatchFileDrop(tabId, coordinate[0], coordinate[1], paths);
       return {
         success: true,
@@ -765,9 +823,9 @@ export async function handleFileUpload(
   }
 
   if (!ref && !selector && coordinate) {
-    return dragDropFilesToCoordinate(tabId, coordinate[0], coordinate[1], files);
+    return dragDropFilesToCoordinate(tabId, coordinate[0], coordinate[1], files, ctx);
   }
-  return injectFilesToTarget(tabId, frameId, { ref, selector }, files);
+  return injectFilesToTarget(tabId, frameId, { ref, selector }, files, ctx);
 }
 
 export async function handleUploadImage(
@@ -802,6 +860,10 @@ export async function handleUploadImage(
   if (filePath) {
     if (ref) await ctx.tabs.ensureA11yScript(tabId, frameId);
     if (!ref && !selector && coordinate) {
+      await ctx.indicators.moveCursor(tabId, coordinate[0], coordinate[1], {
+        pressed: true,
+        label: "Drop file"
+      });
       await ctx.cdp.dispatchFileDrop(tabId, coordinate[0], coordinate[1], [filePath]);
       return {
         success: true,
@@ -830,14 +892,14 @@ export async function handleUploadImage(
 
   if (ref || selector) {
     if (ref) await ctx.tabs.ensureA11yScript(tabId, frameId);
-    return injectFilesToTarget(tabId, frameId, { ref, selector }, [payload]);
+    return injectFilesToTarget(tabId, frameId, { ref, selector }, [payload], ctx);
   }
 
   if (coordinate) {
-    return dragDropFilesToCoordinate(tabId, coordinate[0], coordinate[1], [payload]);
+    return dragDropFilesToCoordinate(tabId, coordinate[0], coordinate[1], [payload], ctx);
   }
 
-  return injectFilesToTarget(tabId, frameId, {}, [payload]);
+  return injectFilesToTarget(tabId, frameId, {}, [payload], ctx);
 }
 
 export async function handlePagePdf(
