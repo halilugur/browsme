@@ -956,19 +956,29 @@ export class CdpManager {
     expression: string,
     options: { awaitPromise?: boolean; returnByValue?: boolean; replMode?: boolean } = {}
   ): Promise<{ value: unknown; error?: string }> {
-    const res = await this.sendCommand<{
-      result?: { type?: string; value?: unknown; description?: string; subtype?: string };
-      exceptionDetails?: {
-        text?: string;
-        exception?: { description?: string; value?: unknown };
-      };
-    }>(tabId, "Runtime.evaluate", {
-      expression,
-      awaitPromise: options.awaitPromise ?? true,
-      returnByValue: options.returnByValue ?? true,
-      replMode: options.replMode ?? true,
-      userGesture: true
-    });
+    const runEval = (replMode: boolean) =>
+      this.sendCommand<{
+        result?: { type?: string; value?: unknown; description?: string; subtype?: string };
+        exceptionDetails?: {
+          text?: string;
+          exception?: { description?: string; value?: unknown };
+        };
+      }>(tabId, "Runtime.evaluate", {
+        expression,
+        awaitPromise: options.awaitPromise ?? true,
+        returnByValue: options.returnByValue ?? true,
+        replMode,
+        userGesture: true
+      });
+
+    let res = await runEval(options.replMode ?? false);
+    if (options.replMode === undefined && res.exceptionDetails) {
+      const msg =
+        res.exceptionDetails.exception?.description || res.exceptionDetails.text || "";
+      if (msg.includes("await is only valid")) {
+        res = await runEval(true);
+      }
+    }
 
     if (res.exceptionDetails) {
       const errMsg =

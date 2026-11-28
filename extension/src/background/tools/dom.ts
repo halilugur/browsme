@@ -413,8 +413,7 @@ export async function handleJavascriptTool(
   if (frameId === 0) {
     const evalRes = await ctx.cdp.evaluate(tabId, code, {
       awaitPromise: true,
-      returnByValue: true,
-      replMode: true
+      returnByValue: true
     });
     if (evalRes.error) {
       return {

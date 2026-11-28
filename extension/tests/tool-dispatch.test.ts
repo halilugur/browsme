@@ -879,4 +879,59 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
       })
     );
   });
+
+  it("evaluates Promises with replMode=false by default and falls back to replMode=true for top-level await", async () => {
+    const res1 = await registry.execute(
+      "javascript_tool",
+      { tabId: 101, action: "javascript_exec", text: "Promise.resolve(42)" },
+      "native"
+    );
+    expect(res1.success).toBe(true);
+    const evalCalls1 = env.debuggerCalls.filter((c) => c.method === "Runtime.evaluate");
+    expect(evalCalls1.at(-1)?.params?.replMode).toBe(false);
+    expect(evalCalls1.at(-1)?.params?.awaitPromise).toBe(true);
+
+    type DebuggerSendFn = (
+      target: { tabId: number },
+      method: string,
+      params: Record<string, unknown> | undefined,
+      cb: (res: unknown) => void
+    ) => void;
+    const dbg = (
+      globalThis as unknown as {
+        chrome: { debugger: { sendCommand: DebuggerSendFn } };
+      }
+    ).chrome.debugger;
+    const origSend = dbg.sendCommand;
+
+    const replModes: boolean[] = [];
+    dbg.sendCommand = vi.fn<DebuggerSendFn>((target, method, params, cb) => {
+      if (method === "Runtime.evaluate") {
+        const rm = Boolean(params?.replMode);
+        replModes.push(rm);
+        if (!rm) {
+          cb({
+            exceptionDetails: {
+              exception: {
+                description: "SyntaxError: await is only valid in async functions"
+              }
+            }
+          });
+          return;
+        }
+        cb({ result: { type: "string", value: "top-await-ok" } });
+        return;
+      }
+      origSend(target, method, params, cb);
+    });
+
+    const res2 = await registry.execute(
+      "javascript_tool",
+      { tabId: 101, action: "javascript_exec", text: "await Promise.resolve('top-await-ok')" },
+      "native"
+    );
+    expect(res2.success).toBe(true);
+    expect(res2.output).toBe("top-await-ok");
+    expect(replModes).toEqual([false, true]);
+  });
 });
