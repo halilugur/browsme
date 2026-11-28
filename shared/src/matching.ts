@@ -295,7 +295,12 @@ export function scoreFindNodes(
     scored.push({ node, index, score });
   });
 
-  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      Number(INTERACTIVE_ROLES.has(b.node.role)) - Number(INTERACTIVE_ROLES.has(a.node.role)) ||
+      a.index - b.index
+  );
 
   const seenIndices = new Set(scored.map((s) => s.index));
   const addFallback = (pred: (n: AccessibilityFindNode) => boolean) => {

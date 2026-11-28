@@ -108,4 +108,25 @@ describe("scoreFindNodes local semantic matcher", () => {
     const res = scoreFindNodes(fixture, "organik mango sepete ekle");
     expect(res.matches[0]?.node.ref).toBe("ref_4");
   });
+
+  it("prefers interactive controls over preceding labels on equal text scores", () => {
+    const nodes: AccessibilityFindNode[] = [
+      {
+        ref: "ref_lbl",
+        depth: 1,
+        role: "label",
+        name: "Full Name",
+        meta: { visible: true, inViewport: true, disabled: false, texts: { text: "Full Name" } }
+      },
+      {
+        ref: "ref_inp",
+        depth: 1,
+        role: "textbox",
+        name: "Full Name",
+        meta: { visible: true, inViewport: true, disabled: false, texts: { label: "Full Name" } }
+      }
+    ];
+    const res = scoreFindNodes(nodes, "Full Name");
+    expect(res.matches[0]?.node.ref).toBe("ref_inp");
+  });
 });

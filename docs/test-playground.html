@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Browsme E2E Test Playground</title>
+  <title>Browsme E2E Edge-Case Playground</title>
   <style>
     :root {
       --bg: #090c10;
@@ -13,6 +13,7 @@
       --text: #ecf6f9;
       --muted: #8fa3b5;
       --ok: #22c55e;
+      --warn: #f59e0b;
     }
     * { box-sizing: border-box; }
     body {
@@ -35,7 +36,7 @@
     .subtitle { color: var(--muted); font-size: 13px; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
       gap: 16px;
     }
     section {
@@ -46,7 +47,7 @@
     }
     h2 {
       margin: 0 0 12px 0;
-      font-size: 15px;
+      font-size: 14px;
       color: var(--cyan);
       text-transform: uppercase;
       letter-spacing: 0.05em;
@@ -55,7 +56,8 @@
     input[type="text"],
     input[type="password"],
     textarea,
-    select {
+    select,
+    [contenteditable="true"] {
       width: 100%;
       padding: 8px 10px;
       border-radius: 8px;
@@ -63,6 +65,9 @@
       background: #0b0f14;
       color: var(--text);
       font-size: 14px;
+    }
+    #css-secret-input {
+      -webkit-text-security: disc;
     }
     button, .btn-label {
       display: inline-flex;
@@ -80,19 +85,19 @@
       user-select: none;
     }
     button:hover, .btn-label:hover { background: rgba(0, 240, 255, 0.2); }
-    .box-row { display: flex; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+    .box-row { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
     .interactive-box {
-      padding: 12px 14px;
+      padding: 10px 12px;
       border-radius: 8px;
       border: 1px dashed var(--cyan);
       background: rgba(0, 240, 255, 0.05);
       font-size: 13px;
-      min-width: 130px;
+      min-width: 120px;
       text-align: center;
       cursor: pointer;
     }
     #drag-target, #file-dropzone {
-      min-height: 76px;
+      min-height: 70px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -109,7 +114,7 @@
     }
     iframe {
       width: 100%;
-      height: 110px;
+      height: 140px;
       border: 1px solid var(--border);
       border-radius: 8px;
       background: #0b0f14;
@@ -123,9 +128,10 @@
       color: #a5f3fc;
       overflow-x: auto;
       margin: 10px 0 0;
+      max-height: 220px;
     }
     .spacer {
-      height: 480px;
+      height: 520px;
       display: flex;
       align-items: flex-end;
       justify-content: center;
@@ -140,16 +146,16 @@
 <body>
   <header>
     <div>
-      <h1>Browsme E2E Test Playground</h1>
-      <div class="subtitle">All-in-one verification surface for DOM, CDP pointer/keyboard, Shadow DOM, iframes, dialogs, and unlimited uploads</div>
+      <h1>Browsme E2E Edge-Case Playground</h1>
+      <div class="subtitle">Comprehensive test surface: forms, redaction, Shadow DOM, nested iframes, SPA mutations, chords, dialogs, and 50MB/chunked uploads</div>
     </div>
     <div id="status-badge">Ready</div>
   </header>
 
   <div class="grid">
-    <!-- 1. Forms & Sensitive Input -->
+    <!-- 1. Forms & Controlled Controls -->
     <section>
-      <h2>1. Forms &amp; Sensitive Redaction</h2>
+      <h2>1. Forms, Wrapped Labels &amp; Rich Inputs</h2>
       <form id="test-form" onsubmit="event.preventDefault(); window.__markSubmit();">
         <label for="name-input">Full Name</label>
         <input id="name-input" type="text" placeholder="Enter your name" />
@@ -160,7 +166,7 @@
         <label for="role-select">Role</label>
         <select id="role-select">
           <option value="viewer">Viewer</option>
-          <option value="maintainer">Maintainer</option>
+          <option value="maintainer">Maintainer Label</option>
           <option value="admin">Admin</option>
         </select>
 
@@ -168,58 +174,100 @@
           <input id="agree-check" type="checkbox" /> Accept automated test policy
         </label>
 
-        <label for="secret-pass">Secret Token</label>
-        <input id="secret-pass" type="password" placeholder="Secret password" />
+        <div style="display:flex; gap:14px; margin-top:8px;">
+          <label style="display:flex; align-items:center; gap:6px; color:var(--text);">
+            <input id="radio-a" name="plan" type="radio" value="standard" /> Standard Plan
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; color:var(--text);">
+            <input id="radio-b" name="plan" type="radio" value="pro" /> Pro Plan
+          </label>
+        </div>
+
+        <label for="controlled-input">Controlled Input (tracks events)</label>
+        <input id="controlled-input" type="text" placeholder="React-style controlled" />
+
+        <label for="rich-editor">ContentEditable Editor</label>
+        <div id="rich-editor" contenteditable="true" role="textbox" aria-label="ContentEditable Editor">Initial rich text</div>
 
         <button id="submit-btn" type="submit">Submit Form</button>
       </form>
     </section>
 
-    <!-- 2. Pointer, Keyboard & Popups -->
+    <!-- 2. 4-Way Sensitive Redaction & Dynamic SPA -->
     <section>
-      <h2>2. Pointer, Keyboard &amp; Popups</h2>
+      <h2>2. Redaction &amp; Dynamic SPA Edge Cases</h2>
+      <label for="secret-pass">Secret Token</label>
+      <input id="secret-pass" type="password" placeholder="Secret password" />
+
+      <label for="otp-input">One-Time Code</label>
+      <input id="otp-input" type="text" autocomplete="one-time-code" placeholder="6-digit OTP" />
+
+      <label for="cc-input">Card Number</label>
+      <input id="cc-input" type="text" autocomplete="cc-number" placeholder="Card number" />
+
+      <label for="css-secret-input">CSS Masked Secret</label>
+      <input id="css-secret-input" type="text" placeholder="CSS text-security" />
+
+      <div id="dynamic-zone" style="margin-top:12px;">
+        <label for="ephemeral-input">Ephemeral Input</label>
+        <input id="ephemeral-input" type="text" value="temp" />
+        <button id="remove-ephemeral-btn" type="button">Remove Ephemeral</button>
+        <button id="spawn-btn" type="button">Spawn Delayed Button</button>
+      </div>
+    </section>
+
+    <!-- 3. Pointer, Chords, Scaling & Popups -->
+    <section>
+      <h2>3. Pointer Primitives, Chords &amp; Scaling</h2>
       <div>
         <button id="click-btn" type="button">Single Click (0)</button>
         <button id="dblclick-btn" type="button">Double Click (0)</button>
+        <button id="tripleclick-btn" type="button">Triple Click (0)</button>
         <button id="rclick-btn" type="button">Right Click (0)</button>
+        <button id="mclick-btn" type="button">Middle Click (0)</button>
+        <button id="scale-target-btn" type="button">Scale Target (0)</button>
       </div>
       <div class="box-row">
         <div id="hover-box" class="interactive-box">Hover Target</div>
         <div id="drag-source" class="interactive-box">Drag Source</div>
+        <div id="hold-zone" class="interactive-box">Hold &amp; Move Zone</div>
       </div>
       <div id="drag-target">Pointer Drag Target (waiting)</div>
 
-      <label for="type-input">Keyboard Type / Hold Key Target</label>
-      <input id="type-input" type="text" placeholder="Focus & type here" />
+      <label for="chord-input">Keyboard Chord &amp; Unicode Input</label>
+      <input id="chord-input" type="text" value="clear-me-first" />
 
       <div style="margin-top:10px;">
         <a id="popup-link" href="/popup.html" target="_blank" style="color:var(--cyan);">Open Popup Tab (_blank)</a>
       </div>
     </section>
 
-    <!-- 3. File Uploads (Visible, Hidden, Shadow DOM, Drag-Drop) -->
+    <!-- 4. File Uploads (Visible, Hidden, 1-Level Shadow, Nested Shadow, Dropzone) -->
     <section>
-      <h2>3. File Uploads (All Modes)</h2>
+      <h2>4. File Uploads (50MB CDP, 8MB Chunked, Nested Shadow, Drop)</h2>
 
-      <label for="visible-file">Visible File Input (Chunked Base64 / upload_image)</label>
+      <label for="visible-file">Visible File Input</label>
       <input id="visible-file" type="file" multiple />
 
-      <label for="hidden-file" class="btn-label" style="margin-top:12px;">Hidden Input Trigger Label</label>
+      <label id="hidden-file-label" for="hidden-file" class="btn-label" style="margin-top:12px;">Hidden File Trigger Label</label>
       <input id="hidden-file" type="file" style="display:none" multiple />
 
       <div id="shadow-upload-host" style="margin-top:12px;"></div>
+      <div id="nested-shadow-host" style="margin-top:12px;"></div>
 
       <div id="file-dropzone">Drop Local Files Here (CDP DragEvent)</div>
     </section>
 
-    <!-- 4. Iframe, Diagnostics & Dialogs -->
+    <!-- 5. Iframe, Diagnostics & All JS Dialogs -->
     <section>
-      <h2>4. Iframe, Diagnostics &amp; Dialogs</h2>
+      <h2>5. Iframe, Diagnostics &amp; JS Dialogs</h2>
       <iframe id="child-frame" src="/iframe.html" title="Child Frame"></iframe>
 
       <div style="margin-top:8px;">
-        <button id="console-btn" type="button">Emit Console + Fetch</button>
-        <button id="dialog-btn" type="button">Trigger Confirm</button>
+        <button id="console-btn" type="button">Emit Diagnostics</button>
+        <button id="alert-btn" type="button">Trigger Alert</button>
+        <button id="confirm-btn" type="button">Trigger Confirm</button>
+        <button id="prompt-btn" type="button">Trigger Prompt</button>
       </div>
       <pre id="state-preview">window.__testState initializing...</pre>
     </section>
@@ -230,13 +278,28 @@
   </div>
 
   <script>
+    window.__armBeforeUnload = false;
+    window.addEventListener("beforeunload", (e) => {
+      if (window.__armBeforeUnload) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    });
+
     window.__testState = {
       submits: 0,
+      controlledInputEvents: 0,
+      controlledChangeEvents: 0,
       clicks: 0,
       doubleClicks: 0,
+      tripleClicks: 0,
       rightClicks: 0,
+      middleClicks: 0,
+      scaleClicks: 0,
       hovers: 0,
       pointerDrags: 0,
+      holdDowns: 0,
+      holdUps: 0,
       keysDown: [],
       visibleFiles: [],
       visibleFileBytes: 0,
@@ -244,10 +307,14 @@
       hiddenFileBytes: 0,
       shadowFiles: [],
       shadowFileBytes: 0,
+      nestedShadowFiles: [],
+      nestedShadowFileBytes: 0,
       droppedFiles: [],
       droppedBytes: 0,
+      alertDismissed: false,
       confirmResult: null,
-      fetchCompleted: false
+      promptResult: null,
+      fetchResults: []
     };
 
     function refreshPreview() {
@@ -260,28 +327,67 @@
       refreshPreview();
     };
 
+    const controlled = document.getElementById("controlled-input");
+    controlled.addEventListener("input", () => {
+      window.__testState.controlledInputEvents += 1;
+      refreshPreview();
+    });
+    controlled.addEventListener("change", () => {
+      window.__testState.controlledChangeEvents += 1;
+      refreshPreview();
+    });
+
+    document.getElementById("remove-ephemeral-btn").addEventListener("click", () => {
+      document.getElementById("ephemeral-input")?.remove();
+    });
+
+    document.getElementById("spawn-btn").addEventListener("click", () => {
+      setTimeout(() => {
+        if (!document.getElementById("spawned-btn")) {
+          const b = document.createElement("button");
+          b.id = "spawned-btn";
+          b.type = "button";
+          b.textContent = "Spawned Dynamic Button";
+          document.getElementById("dynamic-zone").appendChild(b);
+        }
+      }, 150);
+    });
+
     document.getElementById("click-btn").addEventListener("click", () => {
       window.__testState.clicks += 1;
-      document.getElementById("click-btn").textContent = "Single Click (" + window.__testState.clicks + ")";
       refreshPreview();
     });
-
     document.getElementById("dblclick-btn").addEventListener("dblclick", () => {
       window.__testState.doubleClicks += 1;
-      document.getElementById("dblclick-btn").textContent = "Double Click (" + window.__testState.doubleClicks + ")";
       refreshPreview();
     });
-
+    document.getElementById("tripleclick-btn").addEventListener("click", (e) => {
+      if (e.detail >= 3) window.__testState.tripleClicks += 1;
+      refreshPreview();
+    });
     document.getElementById("rclick-btn").addEventListener("contextmenu", (e) => {
       e.preventDefault();
       window.__testState.rightClicks += 1;
-      document.getElementById("rclick-btn").textContent = "Right Click (" + window.__testState.rightClicks + ")";
       refreshPreview();
     });
-
+    document.getElementById("mclick-btn").addEventListener("auxclick", (e) => {
+      if (e.button === 1) window.__testState.middleClicks += 1;
+      refreshPreview();
+    });
+    document.getElementById("scale-target-btn").addEventListener("click", () => {
+      window.__testState.scaleClicks += 1;
+      refreshPreview();
+    });
     document.getElementById("hover-box").addEventListener("mouseenter", () => {
       window.__testState.hovers += 1;
-      document.getElementById("hover-box").textContent = "Hovered (" + window.__testState.hovers + ")";
+      refreshPreview();
+    });
+    document.getElementById("hold-zone").addEventListener("mousedown", () => {
+      window.__testState.holdDowns += 1;
+      refreshPreview();
+    });
+    document.getElementById("hold-zone").addEventListener("mouseup", () => {
+      window.__testState.holdUps += 1;
       refreshPreview();
     });
 
@@ -300,42 +406,43 @@
       }
     });
 
-    document.getElementById("type-input").addEventListener("keydown", (e) => {
+    document.getElementById("chord-input").addEventListener("keydown", (e) => {
       window.__testState.keysDown.push(e.key);
-      if (window.__testState.keysDown.length > 25) window.__testState.keysDown.shift();
+      if (window.__testState.keysDown.length > 40) window.__testState.keysDown.shift();
       refreshPreview();
     });
 
-    document.getElementById("visible-file").addEventListener("change", (e) => {
-      const files = Array.from(e.target.files || []);
-      window.__testState.visibleFiles = files.map((f) => f.name);
-      window.__testState.visibleFileBytes = files.reduce((s, f) => s + f.size, 0);
+    const recordFiles = (prefix, fileList) => {
+      const files = Array.from(fileList || []);
+      window.__testState[prefix + "Files"] = files.map((f) => f.name);
+      window.__testState[prefix + "FileBytes"] = files.reduce((s, f) => s + f.size, 0);
       refreshPreview();
-    });
+    };
 
-    document.getElementById("hidden-file").addEventListener("change", (e) => {
-      const files = Array.from(e.target.files || []);
-      window.__testState.hiddenFiles = files.map((f) => f.name);
-      window.__testState.hiddenFileBytes = files.reduce((s, f) => s + f.size, 0);
-      refreshPreview();
-    });
+    document.getElementById("visible-file").addEventListener("change", (e) => recordFiles("visible", e.target.files));
+    document.getElementById("hidden-file").addEventListener("change", (e) => recordFiles("hidden", e.target.files));
 
-    // Open Shadow DOM file input
-    const shadowHost = document.getElementById("shadow-upload-host");
-    const shadowRoot = shadowHost.attachShadow({ mode: "open" });
+    // 1-level Open Shadow DOM
+    const shadowRoot = document.getElementById("shadow-upload-host").attachShadow({ mode: "open" });
     shadowRoot.innerHTML =
-      '<div style="padding:10px;border:1px solid #1e2835;border-radius:8px;">' +
-      '<div style="font-size:12px;color:#8fa3b5;margin-bottom:6px;">Shadow DOM File Input</div>' +
+      '<div style="padding:8px;border:1px solid #1e2835;border-radius:8px;">' +
+      '<div style="font-size:12px;color:#8fa3b5;margin-bottom:4px;">Shadow DOM Level 1</div>' +
       '<input id="shadow-file" type="file" multiple />' +
       '</div>';
-    shadowRoot.getElementById("shadow-file").addEventListener("change", (e) => {
-      const files = Array.from(e.target.files || []);
-      window.__testState.shadowFiles = files.map((f) => f.name);
-      window.__testState.shadowFileBytes = files.reduce((s, f) => s + f.size, 0);
-      refreshPreview();
-    });
+    shadowRoot.getElementById("shadow-file").addEventListener("change", (e) => recordFiles("shadow", e.target.files));
 
-    // File dropzone
+    // 2-level Nested Open Shadow DOM
+    const outerShadow = document.getElementById("nested-shadow-host").attachShadow({ mode: "open" });
+    outerShadow.innerHTML = '<div id="inner-shadow-host"></div>';
+    const innerShadow = outerShadow.getElementById("inner-shadow-host").attachShadow({ mode: "open" });
+    innerShadow.innerHTML =
+      '<div style="padding:8px;border:1px solid #1e2835;border-radius:8px;">' +
+      '<div style="font-size:12px;color:#8fa3b5;margin-bottom:4px;">Nested Shadow DOM Level 2</div>' +
+      '<input id="nested-shadow-file" type="file" multiple />' +
+      '</div>';
+    innerShadow.getElementById("nested-shadow-file").addEventListener("change", (e) => recordFiles("nestedShadow", e.target.files));
+
+    // Dropzone
     const dropzone = document.getElementById("file-dropzone");
     dropzone.addEventListener("dragenter", (e) => e.preventDefault());
     dropzone.addEventListener("dragover", (e) => e.preventDefault());
@@ -350,20 +457,36 @@
     });
 
     window.__emitDiagnostics = async () => {
-      console.log("Browsme playground diagnostic log");
-      console.error("Browsme playground simulated error");
-      const r = await fetch("/api/ping?token=topsecret123");
-      window.__testState.fetchCompleted = r.ok;
+      console.log("Browsme info log");
+      console.warn("Browsme warning log");
+      console.error("Browsme simulated error log");
+      setTimeout(() => {
+        throw new Error("Browsme uncaught async exception");
+      }, 20);
+      const r1 = await fetch("/api/ping?token=tok1&api_key=key2&access_token=acc3&password=pw4");
+      const r2 = await fetch("/api/error-500");
+      try {
+        await fetch("http://127.0.0.1:1/unreachable");
+      } catch {
+        // Expected network failure recorded by CDP Network.loadingFailed
+      }
+      window.__testState.fetchResults = [r1.status, r2.status];
       refreshPreview();
-      return window.__testState.fetchCompleted;
+      return true;
     };
 
-    document.getElementById("console-btn").addEventListener("click", () => {
-      void window.__emitDiagnostics();
+    document.getElementById("console-btn").addEventListener("click", () => void window.__emitDiagnostics());
+    document.getElementById("alert-btn").addEventListener("click", () => {
+      window.alert("Browsme Alert!");
+      window.__testState.alertDismissed = true;
+      refreshPreview();
     });
-
-    document.getElementById("dialog-btn").addEventListener("click", () => {
+    document.getElementById("confirm-btn").addEventListener("click", () => {
       window.__testState.confirmResult = window.confirm("Confirm Browsme test?");
+      refreshPreview();
+    });
+    document.getElementById("prompt-btn").addEventListener("click", () => {
+      window.__testState.promptResult = window.prompt("Enter prompt value", "default");
       refreshPreview();
     });
 
