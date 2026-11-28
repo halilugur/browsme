@@ -3,6 +3,7 @@ export interface KeyDefinition {
   code: string;
   keyCode: number;
   text?: string;
+  unmodifiedText?: string;
   location?: number;
   isKeypad?: boolean;
   shiftRequired?: boolean;
@@ -35,8 +36,17 @@ export const MODIFIER_BITS: Record<string, number> = {
 export const KEY_CODES: Record<string, KeyDefinition> = {
   Backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
   Tab: { key: "Tab", code: "Tab", keyCode: 9 },
-  Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
-  Return: { key: "Enter", code: "Enter", keyCode: 13, text: "\r" },
+  Enter: { key: "Enter", code: "Enter", keyCode: 13, text: "\r", unmodifiedText: "\r" },
+  Return: { key: "Enter", code: "Enter", keyCode: 13, text: "\r", unmodifiedText: "\r" },
+  NumpadEnter: {
+    key: "Enter",
+    code: "NumpadEnter",
+    keyCode: 13,
+    text: "\r",
+    unmodifiedText: "\r",
+    location: 3,
+    isKeypad: true
+  },
   Shift: { key: "Shift", code: "ShiftLeft", keyCode: 16, location: 1 },
   Control: { key: "Control", code: "ControlLeft", keyCode: 17, location: 1 },
   Ctrl: { key: "Control", code: "ControlLeft", keyCode: 17, location: 1 },
@@ -78,27 +88,41 @@ export const KEY_CODES: Record<string, KeyDefinition> = {
   F11: { key: "F11", code: "F11", keyCode: 122 },
   F12: { key: "F12", code: "F12", keyCode: 123 },
   ";": { key: ";", code: "Semicolon", keyCode: 186, text: ";" },
-  ":": { key: ":", code: "Semicolon", keyCode: 186, text: ":", shiftRequired: true },
+  ":": { key: ":", code: "Semicolon", keyCode: 186, text: ":", unmodifiedText: ";", shiftRequired: true },
   "=": { key: "=", code: "Equal", keyCode: 187, text: "=" },
-  "+": { key: "+", code: "Equal", keyCode: 187, text: "+", shiftRequired: true },
+  "+": { key: "+", code: "Equal", keyCode: 187, text: "+", unmodifiedText: "=", shiftRequired: true },
   ",": { key: ",", code: "Comma", keyCode: 188, text: "," },
-  "<": { key: "<", code: "Comma", keyCode: 188, text: "<", shiftRequired: true },
+  "<": { key: "<", code: "Comma", keyCode: 188, text: "<", unmodifiedText: ",", shiftRequired: true },
   "-": { key: "-", code: "Minus", keyCode: 189, text: "-" },
-  _: { key: "_", code: "Minus", keyCode: 189, text: "_", shiftRequired: true },
+  _: { key: "_", code: "Minus", keyCode: 189, text: "_", unmodifiedText: "-", shiftRequired: true },
   ".": { key: ".", code: "Period", keyCode: 190, text: "." },
-  ">": { key: ">", code: "Period", keyCode: 190, text: ">", shiftRequired: true },
+  ">": { key: ">", code: "Period", keyCode: 190, text: ">", unmodifiedText: ".", shiftRequired: true },
   "/": { key: "/", code: "Slash", keyCode: 191, text: "/" },
-  "?": { key: "?", code: "Slash", keyCode: 191, text: "?", shiftRequired: true },
+  "?": { key: "?", code: "Slash", keyCode: 191, text: "?", unmodifiedText: "/", shiftRequired: true },
   "`": { key: "`", code: "Backquote", keyCode: 192, text: "`" },
-  "~": { key: "~", code: "Backquote", keyCode: 192, text: "~", shiftRequired: true },
+  "~": { key: "~", code: "Backquote", keyCode: 192, text: "~", unmodifiedText: "`", shiftRequired: true },
   "[": { key: "[", code: "BracketLeft", keyCode: 219, text: "[" },
-  "{": { key: "{", code: "BracketLeft", keyCode: 219, text: "{", shiftRequired: true },
+  "{": { key: "{", code: "BracketLeft", keyCode: 219, text: "{", unmodifiedText: "[", shiftRequired: true },
   "\\": { key: "\\", code: "Backslash", keyCode: 220, text: "\\" },
-  "|": { key: "|", code: "Backslash", keyCode: 220, text: "|", shiftRequired: true },
+  "|": { key: "|", code: "Backslash", keyCode: 220, text: "|", unmodifiedText: "\\", shiftRequired: true },
   "]": { key: "]", code: "BracketRight", keyCode: 221, text: "]" },
-  "}": { key: "}", code: "BracketRight", keyCode: 221, text: "}", shiftRequired: true },
+  "}": { key: "}", code: "BracketRight", keyCode: 221, text: "}", unmodifiedText: "]", shiftRequired: true },
   "'": { key: "'", code: "Quote", keyCode: 222, text: "'" },
-  '"': { key: '"', code: "Quote", keyCode: 222, text: '"', shiftRequired: true }
+  '"': { key: '"', code: "Quote", keyCode: 222, text: '"', unmodifiedText: "'", shiftRequired: true }
+};
+
+const UNSHIFTED_TO_SHIFTED: Record<string, string> = {
+  ";": ":",
+  "=": "+",
+  ",": "<",
+  "-": "_",
+  ".": ">",
+  "/": "?",
+  "`": "~",
+  "[": "{",
+  "\\": "|",
+  "]": "}",
+  "'": '"'
 };
 
 const SHIFTED_NUMBERS: Record<string, string> = {
@@ -117,12 +141,14 @@ const SHIFTED_NUMBERS: Record<string, string> = {
 for (let c = 65; c <= 90; c++) {
   const upper = String.fromCharCode(c);
   const lower = upper.toLowerCase();
+  UNSHIFTED_TO_SHIFTED[lower] = upper;
   KEY_CODES[lower] = { key: lower, code: `Key${upper}`, keyCode: c, text: lower };
   KEY_CODES[upper] = {
     key: upper,
     code: `Key${upper}`,
     keyCode: c,
     text: upper,
+    unmodifiedText: lower,
     shiftRequired: true
   };
 }
@@ -133,11 +159,13 @@ for (let d = 0; d <= 9; d++) {
 }
 
 for (const [sym, digit] of Object.entries(SHIFTED_NUMBERS)) {
+  UNSHIFTED_TO_SHIFTED[digit] = sym;
   KEY_CODES[sym] = {
     key: sym,
     code: `Digit${digit}`,
     keyCode: 48 + Number(digit),
     text: sym,
+    unmodifiedText: digit,
     shiftRequired: true
   };
 }
@@ -248,9 +276,17 @@ export function parseKeyToken(
   }
 
   const keyToken = nonModifiers[0]!;
-  const def = getKeyDefinition(keyToken);
+  let def = getKeyDefinition(keyToken);
   if (!def) {
     throw new Error(`Unknown key '${keyToken}' in chord '${token}'.`);
+  }
+
+  // Resolve explicit Shift+<unshifted> chords (e.g. 'shift+a' -> 'A', 'shift+2' -> '@')
+  if (modifiers === 8 && !def.shiftRequired) {
+    const shiftedChar = UNSHIFTED_TO_SHIFTED[def.key];
+    if (shiftedChar && KEY_CODES[shiftedChar]) {
+      def = KEY_CODES[shiftedChar];
+    }
   }
 
   // Reject browser zoom shortcuts that aren't handled inside page content

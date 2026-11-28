@@ -924,8 +924,16 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
           required: ["latitude", "longitude"],
           description: "Mock GPS coordinates."
         },
-        timezoneId: { type: "string", description: "IANA timezone ID (e.g., 'Europe/Istanbul')." },
-        locale: { type: "string", description: "Locale override (e.g., 'tr-TR')." },
+        timezoneId: {
+          type: "string",
+          description:
+            "IANA timezone ID (e.g., 'Europe/Istanbul'). Note: Chrome restricts CDP timezone overrides to trusted clients and returns a non-fatal warning on chrome.debugger extensions."
+        },
+        locale: {
+          type: "string",
+          description:
+            "Locale / Accept-Language override (e.g., 'tr-TR'). Applied to HTTP Accept-Language headers; full ICU override depends on Chrome trusted-client policy."
+        },
         network: {
           type: "string",
           enum: ["online", "offline", "slow_3g", "fast_3g", "4g"],

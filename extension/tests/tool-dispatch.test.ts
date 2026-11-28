@@ -38,7 +38,7 @@ function installChromeMock() {
   const chromeMock = {
     runtime: {
       id: "browsme-test-id",
-      lastError: undefined,
+      lastError: undefined as { message: string } | undefined,
       getManifest: () => ({ version: "1.0.0" }),
       getURL: (p: string) => `chrome-extension://browsme-test-id/${p}`,
       getPlatformInfo: (cb: (info: { os: string }) => void) => cb({ os: "mac" }),
@@ -302,6 +302,7 @@ function installChromeMock() {
   (globalThis as unknown as { chrome: unknown }).chrome = chromeMock;
 
   return {
+    chromeMock,
     mockTabs,
     debuggerCalls,
     setShadowFallbackDom(enabled: boolean) {
@@ -1106,5 +1107,141 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     expect(tbl.success).toBe(true);
     expect((tbl.data as { rowCount: number }).rowCount).toBe(1);
     expect(tbl.output).toContain('"Tool": "wait_for"');
+
+    // 7. Regression: responseReceivedExtraInfo Set-Cookie redaction + navigation/cache networkIdle cleanup
+    env.emitCdpEvent(101, "Network.requestWillBeSent", {
+      requestId: "req_stuck_1",
+      request: { url: "https://example.com/hanging", method: "GET" },
+      documentURL: "https://example.com/app",
+      type: "Fetch"
+    });
+    env.emitCdpEvent(101, "Page.frameNavigated", {
+      frame: { url: "https://example.com/next" }
+    });
+    env.emitCdpEvent(101, "Network.requestWillBeSent", {
+      requestId: "req_cached_1",
+      request: { url: "https://example.com/style.css", method: "GET" },
+      documentURL: "https://example.com/next",
+      type: "Stylesheet"
+    });
+    env.emitCdpEvent(101, "Network.requestServedFromCache", { requestId: "req_cached_1" });
+    env.emitCdpEvent(101, "Network.requestWillBeSent", {
+      requestId: "req_extra_1",
+      request: { url: "https://example.com/auth", method: "POST" },
+      documentURL: "https://example.com/next",
+      type: "Fetch"
+    });
+    env.emitCdpEvent(101, "Network.requestWillBeSentExtraInfo", {
+      requestId: "req_extra_1",
+      headers: { Cookie: "session=rawcookie" }
+    });
+    env.emitCdpEvent(101, "Network.responseReceived", {
+      requestId: "req_extra_1",
+      response: { status: 200, statusText: "OK", mimeType: "application/json", headers: { "Content-Type": "application/json" } }
+    });
+    env.emitCdpEvent(101, "Network.responseReceivedExtraInfo", {
+      requestId: "req_extra_1",
+      headers: { "Set-Cookie": "sid=secret123; HttpOnly" }
+    });
+    env.emitCdpEvent(101, "Network.loadingFinished", { requestId: "req_extra_1" });
+
+    const idleWait = await registry.execute("wait_for", {
+      tabId: 101,
+      networkIdle: true,
+      idleMs: 100,
+      timeoutMs: 1500
+    });
+    expect(idleWait.success).toBe(true);
+
+    const extraResp = await registry.execute("read_network_response", {
+      tabId: 101,
+      requestId: "req_extra_1"
+    });
+    expect(extraResp.success).toBe(true);
+    const extraData = extraResp.data as {
+      requestHeaders?: Record<string, string>;
+      responseHeaders?: Record<string, string>;
+    };
+    expect(extraData.requestHeaders?.Cookie).toBe("REDACTED");
+    expect(extraData.responseHeaders?.["Set-Cookie"]).toBe("REDACTED");
+
+    // 8. Regression: emulate_device gracefully warns on Chrome trusted-client restrictions
+    const origSendCommand = env.chromeMock.debugger.sendCommand;
+    env.chromeMock.debugger.sendCommand = vi.fn(
+      (
+        target: { tabId: number },
+        method: string,
+        params: Record<string, unknown> | undefined,
+        cb: (res: unknown) => void
+      ) => {
+        if (method === "Emulation.setTimezoneOverride") {
+          env.chromeMock.runtime.lastError = { message: '{"code":-32000,"message":"Timezone override is only available to trusted clients"}' };
+          cb(undefined);
+          env.chromeMock.runtime.lastError = undefined;
+          return;
+        }
+        if (method === "Emulation.setLocaleOverride") {
+          env.chromeMock.runtime.lastError = { message: '{"code":-32000,"message":"Locale override is only available to trusted clients"}' };
+          cb(undefined);
+          env.chromeMock.runtime.lastError = undefined;
+          return;
+        }
+        origSendCommand(target, method, params, cb);
+      }
+    );
+    try {
+      const restrictedEmu = await registry.execute("emulate_device", {
+        tabId: 101,
+        timezoneId: "Europe/Istanbul",
+        locale: "tr-TR"
+      });
+      expect(restrictedEmu.success).toBe(true);
+      const restrictedData = restrictedEmu.data as { acceptLanguage?: string; warnings?: string[] };
+      expect(restrictedData.acceptLanguage).toBe("tr-TR");
+      expect(restrictedData.warnings?.length).toBe(2);
+    } finally {
+      env.chromeMock.debugger.sendCommand = origSendCommand;
+    }
+
+    // 9. Regression: computer type shifted ASCII (_, @, uppercase, ?) & Enter / Shift+Enter
+    env.debuggerCalls.length = 0;
+    const typeRes = await registry.execute("computer", {
+      tabId: 101,
+      action: "type",
+      text: "Hello_World@Test.com?!"
+    });
+    expect(typeRes.success).toBe(true);
+
+    const keyDownEvents = env.debuggerCalls
+      .filter((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type !== "keyUp")
+      .map((c) => c.params as Record<string, unknown>);
+
+    for (const ch of ["H", "_", "W", "@", "T", "?", "!"]) {
+      const ev = keyDownEvents.find((p) => p.key === ch);
+      expect(ev, `Missing dispatchKeyEvent for '${ch}'`).toBeDefined();
+      expect(ev?.type).toBe("keyDown");
+      expect(ev?.modifiers).toBe(8);
+      expect(ev?.text).toBe(ch);
+      expect(ev?.nativeVirtualKeyCode).toBe(ev?.windowsVirtualKeyCode);
+      expect("commands" in (ev || {})).toBe(false);
+    }
+
+    env.debuggerCalls.length = 0;
+    expect((await registry.execute("computer", { tabId: 101, action: "key", text: "Enter" })).success).toBe(true);
+    expect((await registry.execute("computer", { tabId: 101, action: "key", text: "Shift+Enter" })).success).toBe(true);
+
+    const enterEvents = env.debuggerCalls
+      .filter((c) => c.method === "Input.dispatchKeyEvent" && c.params?.type !== "keyUp")
+      .map((c) => c.params as Record<string, unknown>);
+    expect(enterEvents).toHaveLength(2);
+    for (const ev of enterEvents) {
+      expect(ev.type).toBe("keyDown");
+      expect(ev.text).toBe("\r");
+      expect(ev.windowsVirtualKeyCode).toBe(13);
+      expect(ev.nativeVirtualKeyCode).toBe(13);
+      expect("commands" in ev).toBe(false);
+    }
+    expect(enterEvents[0]?.modifiers).toBe(0);
+    expect(enterEvents[1]?.modifiers).toBe(8);
   });
 });

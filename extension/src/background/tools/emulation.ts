@@ -91,6 +91,7 @@ export async function handleEmulateDevice(
   }
 
   const applied: Record<string, unknown> = { tabId, action: "set" };
+  const warnings: string[] = [];
   const preset =
     typeof args.preset === "string" && PRESETS[args.preset] ? PRESETS[args.preset] : undefined;
 
@@ -106,6 +107,10 @@ export async function handleEmulateDevice(
     typeof args.touch === "boolean" ? args.touch : (preset?.touch ?? mobile);
   const userAgent =
     typeof args.userAgent === "string" ? args.userAgent : preset?.userAgent;
+  const locale =
+    typeof args.locale === "string" && args.locale.trim() ? args.locale.trim() : undefined;
+  const timezoneId =
+    typeof args.timezoneId === "string" && args.timezoneId.trim() ? args.timezoneId.trim() : undefined;
 
   if (preset) applied.preset = args.preset;
 
@@ -127,9 +132,13 @@ export async function handleEmulateDevice(
     applied.touch = args.touch;
   }
 
-  if (userAgent) {
-    await ctx.cdp.sendCommand(tabId, "Emulation.setUserAgentOverride", { userAgent });
-    applied.userAgent = userAgent;
+  if (userAgent || locale) {
+    await ctx.cdp.sendCommand(tabId, "Emulation.setUserAgentOverride", {
+      userAgent: userAgent || "",
+      ...(locale ? { acceptLanguage: locale } : {})
+    });
+    if (userAgent) applied.userAgent = userAgent;
+    if (locale) applied.acceptLanguage = locale;
   }
 
   const features: Array<{ name: string; value: string }> = [];
@@ -161,18 +170,37 @@ export async function handleEmulateDevice(
     }
   }
 
-  if (typeof args.timezoneId === "string" && args.timezoneId.trim()) {
-    await ctx.cdp.sendCommand(tabId, "Emulation.setTimezoneOverride", {
-      timezoneId: args.timezoneId.trim()
-    });
-    applied.timezoneId = args.timezoneId.trim();
+  const isTrustedClientError = (err: unknown): boolean => {
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    return msg.includes("trusted clients") || msg.includes("not allowed") || msg.includes("unsupported");
+  };
+
+  if (timezoneId) {
+    try {
+      await ctx.cdp.sendCommand(tabId, "Emulation.setTimezoneOverride", { timezoneId });
+      applied.timezoneId = timezoneId;
+    } catch (err) {
+      if (isTrustedClientError(err)) {
+        warnings.push("timezoneId override is restricted by Chrome for chrome.debugger extensions");
+      } else {
+        throw err;
+      }
+    }
   }
 
-  if (typeof args.locale === "string" && args.locale.trim()) {
-    await ctx.cdp.sendCommand(tabId, "Emulation.setLocaleOverride", {
-      locale: args.locale.trim()
-    });
-    applied.locale = args.locale.trim();
+  if (locale) {
+    try {
+      await ctx.cdp.sendCommand(tabId, "Emulation.setLocaleOverride", { locale });
+      applied.locale = locale;
+    } catch (err) {
+      if (isTrustedClientError(err)) {
+        warnings.push(
+          "locale ICU override is restricted by Chrome for chrome.debugger extensions; applied via Accept-Language header"
+        );
+      } else {
+        throw err;
+      }
+    }
   }
 
   if (typeof args.network === "string" && NETWORK_PROFILES[args.network]) {
@@ -184,11 +212,20 @@ export async function handleEmulateDevice(
     applied.network = args.network;
   }
 
+  if (warnings.length > 0) {
+    applied.warnings = warnings;
+  }
+
+  const summary =
+    Object.keys(applied)
+      .filter((k) => k !== "tabId" && k !== "action" && k !== "warnings")
+      .join(", ") || "none";
+
   return {
     success: true,
-    output: `Applied emulation on tab ${tabId}: ${Object.keys(applied)
-      .filter((k) => k !== "tabId" && k !== "action")
-      .join(", ") || "none"}.`,
+    output:
+      `Applied emulation on tab ${tabId}: ${summary}.` +
+      (warnings.length ? ` Warnings: ${warnings.join("; ")}` : ""),
     data: applied
   };
 }

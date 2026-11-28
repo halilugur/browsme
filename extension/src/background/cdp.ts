@@ -96,7 +96,7 @@ export class CdpManager {
   private attachPromises = new Map<number, Promise<void>>();
   private consoleByTab = new Map<number, { domain: string; items: ConsoleMessageEntry[] }>();
   private networkByTab = new Map<number, { domain: string; items: NetworkRequestEntry[] }>();
-  private inFlightNetworkByTab = new Map<number, Set<string>>();
+  private inFlightNetworkByTab = new Map<number, Map<string, number>>();
   private lastNetworkActivityByTab = new Map<number, number>();
   private interceptRulesByTab = new Map<number, NetworkInterceptRule[]>();
   private dialogsByTab = new Map<number, JsDialogInfo>();
@@ -222,10 +222,10 @@ export class CdpManager {
       if (reqId) {
         let inflight = this.inFlightNetworkByTab.get(tabId);
         if (!inflight) {
-          inflight = new Set();
+          inflight = new Map();
           this.inFlightNetworkByTab.set(tabId, inflight);
         }
-        inflight.add(reqId);
+        inflight.set(reqId, Date.now());
         this.lastNetworkActivityByTab.set(tabId, Date.now());
       }
       if (req?.url) {
@@ -243,6 +243,11 @@ export class CdpManager {
       }
     } else if (method === "Network.responseReceived") {
       const reqId = String(params.requestId || "");
+      const resType = typeof params.type === "string" ? params.type : "";
+      if (reqId && (resType === "EventSource" || resType === "WebSocket")) {
+        this.inFlightNetworkByTab.get(tabId)?.delete(reqId);
+        this.lastNetworkActivityByTab.set(tabId, Date.now());
+      }
       const resp = params.response as
         | {
             status?: number;
@@ -257,6 +262,26 @@ export class CdpManager {
         entry.statusText = resp.statusText;
         entry.mimeType = resp.mimeType;
         entry.responseHeaders = redactHeaders(resp.headers) ?? entry.responseHeaders;
+      }
+    } else if (method === "Network.requestServedFromCache") {
+      const reqId = String(params.requestId || "");
+      if (reqId) {
+        this.inFlightNetworkByTab.get(tabId)?.delete(reqId);
+        this.lastNetworkActivityByTab.set(tabId, Date.now());
+      }
+    } else if (method === "Network.requestWillBeSentExtraInfo") {
+      const reqId = String(params.requestId || "");
+      const entry = this.findLastNetwork(tabId, reqId);
+      const extra = redactHeaders(params.headers);
+      if (entry && extra) {
+        entry.requestHeaders = { ...(entry.requestHeaders ?? {}), ...extra };
+      }
+    } else if (method === "Network.responseReceivedExtraInfo") {
+      const reqId = String(params.requestId || "");
+      const entry = this.findLastNetwork(tabId, reqId);
+      const extra = redactHeaders(params.headers);
+      if (entry && extra) {
+        entry.responseHeaders = { ...(entry.responseHeaders ?? {}), ...extra };
       }
     } else if (method === "Network.loadingFinished") {
       const reqId = String(params.requestId || "");
@@ -314,15 +339,18 @@ export class CdpManager {
       this.dialogsByTab.delete(tabId);
     } else if (method === "Page.frameNavigated") {
       const frame = params.frame as { parentId?: string; url?: string } | undefined;
-      if (frame && !frame.parentId && frame.url) {
-        const newDomain = extractDomain(frame.url);
-        const curCon = this.consoleByTab.get(tabId);
-        if (curCon && curCon.domain && newDomain && curCon.domain !== newDomain) {
-          this.consoleByTab.delete(tabId);
-        }
-        const curNet = this.networkByTab.get(tabId);
-        if (curNet && curNet.domain && newDomain && curNet.domain !== newDomain) {
-          this.networkByTab.delete(tabId);
+      if (frame && !frame.parentId) {
+        this.inFlightNetworkByTab.delete(tabId);
+        if (frame.url) {
+          const newDomain = extractDomain(frame.url);
+          const curCon = this.consoleByTab.get(tabId);
+          if (curCon && curCon.domain && newDomain && curCon.domain !== newDomain) {
+            this.consoleByTab.delete(tabId);
+          }
+          const curNet = this.networkByTab.get(tabId);
+          if (curNet && curNet.domain && newDomain && curNet.domain !== newDomain) {
+            this.networkByTab.delete(tabId);
+          }
         }
       }
     }
@@ -411,8 +439,17 @@ export class CdpManager {
   }
 
   getNetworkActivity(tabId: number): { inFlight: number; lastActivityAt: number } {
+    const inflight = this.inFlightNetworkByTab.get(tabId);
+    if (inflight) {
+      const staleBefore = Date.now() - 15_000;
+      for (const [id, startedAt] of inflight.entries()) {
+        if (startedAt < staleBefore) {
+          inflight.delete(id);
+        }
+      }
+    }
     return {
-      inFlight: this.inFlightNetworkByTab.get(tabId)?.size ?? 0,
+      inFlight: inflight?.size ?? 0,
       lastActivityAt: this.lastNetworkActivityByTab.get(tabId) ?? 0
     };
   }
@@ -941,18 +978,23 @@ export class CdpManager {
     modifiers: number,
     commands: string[] = []
   ): Promise<void> {
-    await this.sendCommand(tabId, "Input.dispatchKeyEvent", {
-      type: def.text && modifiers === 0 ? "keyDown" : "rawKeyDown",
+    const producesText = Boolean(def.text) && (modifiers === 0 || modifiers === 8);
+    const params: Record<string, unknown> = {
+      type: producesText ? "keyDown" : "rawKeyDown",
       key: def.key,
       code: def.code,
       windowsVirtualKeyCode: def.keyCode,
+      nativeVirtualKeyCode: def.keyCode,
       modifiers,
-      text: modifiers === 0 || modifiers === 8 ? def.text ?? "" : "",
-      unmodifiedText: def.text ?? "",
+      text: producesText ? (def.text ?? "") : "",
+      unmodifiedText: def.unmodifiedText ?? (producesText ? (def.text ?? "") : ""),
       location: def.location ?? 0,
-      commands,
       isKeypad: def.isKeypad ?? false
-    });
+    };
+    if (commands.length > 0) {
+      params.commands = commands;
+    }
+    await this.sendCommand(tabId, "Input.dispatchKeyEvent", params);
   }
 
   private async keyUpOnly(
@@ -965,6 +1007,7 @@ export class CdpManager {
       key: def.key,
       code: def.code,
       windowsVirtualKeyCode: def.keyCode,
+      nativeVirtualKeyCode: def.keyCode,
       modifiers,
       location: def.location ?? 0
     });
@@ -981,7 +1024,8 @@ export class CdpManager {
   }
 
   async typeText(tabId: number, text: string): Promise<void> {
-    for (const ch of text) {
+    const normalized = text.replace(/\r\n/g, "\n");
+    for (const ch of normalized) {
       if (ch === "\n" || ch === "\r") {
         const enterDef = getKeyDefinition("Enter")!;
         await this.dispatchSingleKey(tabId, enterDef, 0);

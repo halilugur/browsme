@@ -225,8 +225,8 @@ export async function handleFormInput(
             inp.click();
           }
           inp.checked = desired;
-          inp.dispatchEvent(new Event("input", { bubbles: true }));
-          inp.dispatchEvent(new Event("change", { bubbles: true }));
+          inp.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+          inp.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
           return { ok: true, message: `Set ${type} '${targetRef}' to ${desired}.` };
         }
         const nativeSetter = Object.getOwnPropertyDescriptor(
@@ -236,8 +236,15 @@ export async function handleFormInput(
         inp.focus();
         if (nativeSetter) nativeSetter.call(inp, String(newValue));
         else inp.value = String(newValue);
-        inp.dispatchEvent(new Event("input", { bubbles: true }));
-        inp.dispatchEvent(new Event("change", { bubbles: true }));
+        inp.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            composed: true,
+            data: String(newValue),
+            inputType: "insertText"
+          })
+        );
+        inp.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
         return { ok: true, message: `Set input '${targetRef}' value.` };
       }
 
@@ -250,8 +257,15 @@ export async function handleFormInput(
         ta.focus();
         if (nativeSetter) nativeSetter.call(ta, String(newValue));
         else ta.value = String(newValue);
-        ta.dispatchEvent(new Event("input", { bubbles: true }));
-        ta.dispatchEvent(new Event("change", { bubbles: true }));
+        ta.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            composed: true,
+            data: String(newValue),
+            inputType: "insertText"
+          })
+        );
+        ta.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
         return { ok: true, message: `Set textarea '${targetRef}' value.` };
       }
 
@@ -275,8 +289,8 @@ export async function handleFormInput(
           };
         }
         sel.focus();
-        sel.dispatchEvent(new Event("input", { bubbles: true }));
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        sel.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        sel.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
         return { ok: true, message: `Selected '${targetStr}' in '${targetRef}'.` };
       }
 
@@ -284,7 +298,14 @@ export async function handleFormInput(
         const editable = el as HTMLElement;
         editable.focus();
         editable.textContent = String(newValue);
-        editable.dispatchEvent(new Event("input", { bubbles: true }));
+        editable.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            composed: true,
+            data: String(newValue),
+            inputType: "insertText"
+          })
+        );
         return { ok: true, message: `Set contenteditable '${targetRef}' text.` };
       }
 

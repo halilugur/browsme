@@ -16,6 +16,10 @@
       --warn: #f59e0b;
     }
     * { box-sizing: border-box; }
+    html, body {
+      max-width: 100%;
+      overflow-x: hidden;
+    }
     body {
       margin: 0;
       padding: 24px;
@@ -26,6 +30,8 @@
     }
     header {
       display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
       justify-content: space-between;
       align-items: center;
       border-bottom: 1px solid var(--border);
@@ -36,10 +42,12 @@
     .subtitle { color: var(--muted); font-size: 13px; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
       gap: 16px;
     }
     section {
+      min-width: 0;
+      overflow: hidden;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
@@ -127,6 +135,8 @@
       font-size: 12px;
       color: #a5f3fc;
       overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
       margin: 10px 0 0;
       max-height: 220px;
     }
@@ -237,6 +247,11 @@
       <label for="chord-input">Keyboard Chord &amp; Unicode Input</label>
       <input id="chord-input" type="text" value="clear-me-first" />
 
+      <label for="shift-enter-ta">Shift+Enter Textarea</label>
+      <textarea id="shift-enter-ta" rows="2" placeholder="Shift+Enter test"></textarea>
+
+      <div id="email-chip-host" style="margin-top:10px;"></div>
+
       <div style="margin-top:10px;">
         <a id="popup-link" href="/popup.html" target="_blank" style="color:var(--cyan);">Open Popup Tab (_blank)</a>
       </div>
@@ -286,7 +301,7 @@
         </thead>
         <tbody>
           <tr style="border-bottom:1px solid var(--border);">
-            <td style="padding:4px 6px;">wait_for</td>
+            <td style="padding:4px 6px;"><a href="/docs/wait_for" style="color:var(--cyan);">wait_for</a></td>
             <td style="padding:4px 6px;">interaction</td>
             <td style="padding:4px 6px;">Ready</td>
           </tr>
@@ -295,13 +310,33 @@
             <td style="padding:4px 6px;">diagnostics</td>
             <td style="padding:4px 6px;">Ready</td>
           </tr>
-          <tr>
+          <tr style="border-bottom:1px solid var(--border);">
             <td style="padding:4px 6px;">extract_table</td>
             <td style="padding:4px 6px;">dom</td>
             <td style="padding:4px 6px;">Ready</td>
           </tr>
+          <tr>
+            <td colspan="2" style="padding:4px 6px;">Summary Row</td>
+            <td style="padding:4px 6px;">All Ready</td>
+          </tr>
         </tbody>
       </table>
+
+      <div id="aria-grid" role="grid" aria-label="ARIA Metrics Grid" style="margin-top:12px; border:1px solid var(--border); border-radius:8px; overflow:hidden; font-size:12px;">
+        <div role="row" style="display:flex; border-bottom:1px solid var(--border); color:var(--cyan); font-weight:600;">
+          <div role="columnheader" style="flex:1; padding:4px 6px;">Feature</div>
+          <div role="columnheader" style="flex:1; padding:4px 6px;">Channel</div>
+        </div>
+        <div role="row" style="display:flex; border-bottom:1px solid var(--border);">
+          <div role="gridcell" style="flex:1; padding:4px 6px;">emulate_device</div>
+          <div role="gridcell" style="flex:1; padding:4px 6px;">CDP</div>
+        </div>
+        <div role="row" style="display:flex;">
+          <div role="gridcell" style="flex:1; padding:4px 6px;">network_intercept</div>
+          <div role="gridcell" style="flex:1; padding:4px 6px;">Fetch</div>
+        </div>
+      </div>
+
       <div id="mock-result" style="margin-top:8px; font-size:12px; color:var(--muted);">Mock response: pending</div>
     </section>
   </div>
@@ -347,7 +382,8 @@
       alertDismissed: false,
       confirmResult: null,
       promptResult: null,
-      fetchResults: []
+      fetchResults: [],
+      emailChips: []
     };
 
     function refreshPreview() {
@@ -474,6 +510,38 @@
       '<input id="nested-shadow-file" type="file" multiple />' +
       '</div>';
     innerShadow.getElementById("nested-shadow-file").addEventListener("change", (e) => recordFiles("nestedShadow", e.target.files));
+
+    // Shadow DOM Email Chip Input (requires composed InputEvent + real Enter keydown)
+    const chipHost = document.getElementById("email-chip-host");
+    const chipShadow = chipHost.attachShadow({ mode: "open" });
+    chipShadow.innerHTML =
+      '<div style="padding:8px;border:1px solid #1e2835;border-radius:8px;background:#0b0f14;">' +
+      '<div style="font-size:12px;color:#8fa3b5;margin-bottom:4px;">Shadow DOM Email Chip Input</div>' +
+      '<input id="chip-email-input" type="text" placeholder="Add email and press Enter" style="width:100%;padding:6px 8px;border-radius:6px;border:1px solid #1e2835;background:#090c10;color:#ecf6f9;" />' +
+      '<div id="chip-list" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;font-size:12px;color:#00f0ff;"></div>' +
+      '</div>';
+    let trackedEmail = "";
+    const chipInput = chipShadow.getElementById("chip-email-input");
+    const chipList = chipShadow.getElementById("chip-list");
+    chipHost.addEventListener("input", () => {
+      trackedEmail = chipInput.value.trim();
+    });
+    chipInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const candidate = trackedEmail;
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+          window.__testState.emailChips.push(candidate);
+          const span = document.createElement("span");
+          span.textContent = candidate;
+          span.style.cssText = "padding:2px 6px;border:1px solid #00f0ff;border-radius:4px;";
+          chipList.appendChild(span);
+          chipInput.value = "";
+          trackedEmail = "";
+          refreshPreview();
+        }
+      }
+    });
 
     // Dropzone
     const dropzone = document.getElementById("file-dropzone");

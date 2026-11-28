@@ -26,6 +26,31 @@ describe("CDP keymap and coordinate scaling", () => {
     expect(steps[1]?.modifiers).toBe(8);
   });
 
+  it("resolves Shift+<key> chords, unmodifiedText, and NumpadEnter cleanly", () => {
+    const steps = parseKeySequence("Shift+a Shift+2 Shift+- NumpadEnter _ @ ?", "mac");
+    expect(steps).toHaveLength(7);
+
+    expect(steps[0]?.keyInfo?.key).toBe("A");
+    expect(steps[0]?.keyInfo?.unmodifiedText).toBe("a");
+    expect(steps[0]?.modifiers).toBe(8);
+
+    expect(steps[1]?.keyInfo?.key).toBe("@");
+    expect(steps[1]?.keyInfo?.unmodifiedText).toBe("2");
+    expect(steps[1]?.modifiers).toBe(8);
+
+    expect(steps[2]?.keyInfo?.key).toBe("_");
+    expect(steps[2]?.keyInfo?.unmodifiedText).toBe("-");
+    expect(steps[2]?.modifiers).toBe(8);
+
+    expect(steps[3]?.keyInfo?.code).toBe("NumpadEnter");
+    expect(steps[3]?.keyInfo?.isKeypad).toBe(true);
+    expect(steps[3]?.keyInfo?.text).toBe("\r");
+
+    expect(steps[4]?.keyInfo?.key).toBe("_");
+    expect(steps[5]?.keyInfo?.key).toBe("@");
+    expect(steps[6]?.keyInfo?.key).toBe("?");
+  });
+
   it("rejects browser zoom shortcuts and lone modifier mistakes", () => {
     expect(() => parseKeySequence("cmd+=", "mac")).toThrow(/zoom/i);
     expect(() => parseKeySequence("ctrl+-", "other")).toThrow(/zoom/i);
