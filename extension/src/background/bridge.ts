@@ -22,7 +22,11 @@ export class BridgeManager {
   private nativePort: chrome.runtime.Port | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private nativeHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private nativeReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private manualDisconnect = false;
+  private manualNativeDisconnect = false;
+  private nativeReconnectAttempt = 0;
   private currentSettings: BrowsmeSettings | null = null;
   private onStatusChange?: () => void;
 
@@ -46,6 +50,10 @@ export class BridgeManager {
 
   getStatus(): BridgeStatus {
     return structuredClone(this.status);
+  }
+
+  isNativeConnected(): boolean {
+    return Boolean(this.nativePort) && this.status.native.state === "connected";
   }
 
   private emitStatus(): void {
@@ -109,7 +117,13 @@ export class BridgeManager {
     }
   }
 
-  disconnectNativeHost(): void {
+  disconnectNativeHost(manual = true): void {
+    this.manualNativeDisconnect = manual;
+    if (this.nativeReconnectTimer) {
+      clearTimeout(this.nativeReconnectTimer);
+      this.nativeReconnectTimer = null;
+    }
+    this.stopNativeHeartbeat();
     if (this.nativePort) {
       const port = this.nativePort;
       this.nativePort = null;
@@ -119,10 +133,58 @@ export class BridgeManager {
         // Ignore
       }
     }
+    this.nativeReconnectAttempt = 0;
     this.status.native.httpUrl = undefined;
     this.status.native.state = "disconnected";
     this.status.native.lastError = undefined;
     this.emitStatus();
+  }
+
+  private startNativeHeartbeat(): void {
+    this.stopNativeHeartbeat();
+    this.nativeHeartbeatTimer = setInterval(() => {
+      if (!this.nativePort) {
+        this.stopNativeHeartbeat();
+        return;
+      }
+      try {
+        this.nativePort.postMessage({ type: "ping", timestamp: Date.now() });
+      } catch {
+        this.stopNativeHeartbeat();
+        this.nativePort = null;
+        this.status.native.httpUrl = undefined;
+        this.status.native.state = "disconnected";
+        this.emitStatus();
+        if (!this.manualNativeDisconnect) {
+          this.scheduleNativeReconnect();
+        }
+      }
+    }, 20_000);
+  }
+
+  private stopNativeHeartbeat(): void {
+    if (this.nativeHeartbeatTimer) {
+      clearInterval(this.nativeHeartbeatTimer);
+      this.nativeHeartbeatTimer = null;
+    }
+  }
+
+  private scheduleNativeReconnect(): void {
+    if (this.nativeReconnectTimer || this.manualNativeDisconnect) return;
+    const mode = this.currentSettings?.bridge.transportMode ?? "native";
+    if (mode === "websocket") return;
+
+    const backoffMs = [1000, 2000, 4000, 8000, 15_000, 30_000];
+    const delayMs = backoffMs[Math.min(this.nativeReconnectAttempt, backoffMs.length - 1)]!;
+    this.nativeReconnectAttempt += 1;
+
+    this.nativeReconnectTimer = setTimeout(() => {
+      this.nativeReconnectTimer = null;
+      if (this.manualNativeDisconnect) return;
+      const activeMode = this.currentSettings?.bridge.transportMode ?? "native";
+      if (activeMode === "websocket") return;
+      void this.pingNativeHost(this.currentSettings?.bridge.nativeHostName).catch(() => {});
+    }, delayMs);
   }
 
   connectWebSocket(settings?: BrowsmeSettings, resetAttempts = false): void {
@@ -288,7 +350,12 @@ export class BridgeManager {
     const targetHost =
       hostName || this.currentSettings?.bridge.nativeHostName || "com.browsme.host";
     if (this.nativePort && this.status.native.hostName !== targetHost) {
-      this.disconnectNativeHost();
+      this.disconnectNativeHost(false);
+    }
+    this.manualNativeDisconnect = false;
+    if (this.nativeReconnectTimer) {
+      clearTimeout(this.nativeReconnectTimer);
+      this.nativeReconnectTimer = null;
     }
     this.status.native.hostName = targetHost;
 
@@ -302,12 +369,15 @@ export class BridgeManager {
 
     try {
       if (!this.nativePort) {
-        this.nativePort = chrome.runtime.connectNative(targetHost);
-        this.nativePort.onMessage.addListener((raw) => {
+        const port = chrome.runtime.connectNative(targetHost);
+        this.nativePort = port;
+        port.onMessage.addListener((raw) => {
+          if (this.nativePort !== port) return;
           if (raw && typeof raw === "object" && (raw as { type?: string }).type === "pong") {
             const pong = raw as { httpUrl?: unknown; httpError?: unknown };
             this.status.native.state = "connected";
             this.status.native.lastPongAt = Date.now();
+            this.nativeReconnectAttempt = 0;
             if (typeof pong.httpUrl === "string") {
               this.status.native.httpUrl = pong.httpUrl;
             }
@@ -316,19 +386,29 @@ export class BridgeManager {
             this.emitStatus();
             return;
           }
+          if (raw && typeof raw === "object" && (raw as { type?: string }).type === "ping") {
+            this.status.native.lastPongAt = Date.now();
+          }
           void this.handleIncomingMessage(raw, "native", (reply) => {
-            this.nativePort?.postMessage(reply);
+            if (this.nativePort === port) {
+              port.postMessage(reply);
+            }
           });
         });
-        this.nativePort.onDisconnect.addListener(() => {
+        port.onDisconnect.addListener(() => {
+          if (this.nativePort !== port) return;
           const errMsg = chrome.runtime.lastError?.message || "Native host disconnected";
+          const lower = errMsg.toLowerCase();
+          const missing = lower.includes("not found") || lower.includes("forbidden");
+          this.stopNativeHeartbeat();
           this.nativePort = null;
           this.status.native.httpUrl = undefined;
-          this.status.native.state = errMsg.toLowerCase().includes("not found")
-            ? "unavailable"
-            : "disconnected";
+          this.status.native.state = missing ? "unavailable" : "disconnected";
           this.status.native.lastError = errMsg;
           this.emitStatus();
+          if (!missing && !this.manualNativeDisconnect) {
+            this.scheduleNativeReconnect();
+          }
         });
       }
 
@@ -372,19 +452,27 @@ export class BridgeManager {
       if (pingRes.ok) {
         this.status.native.state = "connected";
         this.status.native.lastPongAt = Date.now();
+        this.nativeReconnectAttempt = 0;
         if (pingRes.httpUrl) {
           this.status.native.httpUrl = pingRes.httpUrl;
         }
         this.status.native.lastError = pingRes.httpError;
+        this.startNativeHeartbeat();
         try {
           this.nativePort?.postMessage(this.buildHello());
         } catch {
           // Ignore
         }
+      } else if (
+        this.status.native.state !== "unavailable" &&
+        !this.manualNativeDisconnect
+      ) {
+        this.scheduleNativeReconnect();
       }
       this.emitStatus();
       return { ok: pingRes.ok, error: this.status.native.lastError };
     } catch (err) {
+      this.stopNativeHeartbeat();
       this.status.native.state = "unavailable";
       this.status.native.httpUrl = undefined;
       this.status.native.lastError =

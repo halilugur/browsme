@@ -66,12 +66,28 @@ workflowRecorder.onChange(broadcastStateChanged);
 registry.onChange(broadcastStateChanged);
 bridge.onChange(broadcastStateChanged);
 
+const NATIVE_KEEPALIVE_ALARM = "browsme_native_keepalive";
+
+async function ensureKeepaliveAlarm(): Promise<void> {
+  if (!chrome.alarms?.create) return;
+  try {
+    await chrome.alarms.create(NATIVE_KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+  } catch {
+    try {
+      await chrome.alarms.create(NATIVE_KEEPALIVE_ALARM, { periodInMinutes: 1 });
+    } catch {
+      // Ignore if alarms unavailable
+    }
+  }
+}
+
 async function bootstrap(): Promise<void> {
   cdp.initializeListeners();
   const settings = await permissions.load();
   cdp.setAutoDetachSeconds(settings.indicators.autoDetachDebuggerSec ?? 15);
   await shortcuts.load();
   bridge.applySettings(settings);
+  await ensureKeepaliveAlarm();
   await offscreen.ensureDocument().catch(() => {});
 }
 
@@ -132,6 +148,13 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo) => {
 });
 
 chrome.alarms?.onAlarm?.addListener(async (alarm) => {
+  if (alarm.name === NATIVE_KEEPALIVE_ALARM) {
+    const settings = await permissions.load();
+    if ((settings.bridge.transportMode ?? "native") !== "websocket") {
+      await bridge.pingNativeHost(settings.bridge.nativeHostName).catch(() => {});
+    }
+    return;
+  }
   if (!alarm.name.startsWith(SCHEDULE_ALARM_PREFIX)) return;
   const shortcutId = alarm.name.slice(SCHEDULE_ALARM_PREFIX.length);
   await shortcuts

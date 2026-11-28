@@ -13,6 +13,7 @@ export interface NativeHostSessionOptions {
   authToken?: string;
   bindRetries?: number;
   bindRetryDelayMs?: number;
+  heartbeatIntervalMs?: number;
 }
 
 function delay(ms: number): Promise<void> {
@@ -26,10 +27,12 @@ export class NativeHostSession {
   private readonly stderr: Writable;
   private readonly bindRetries: number;
   private readonly bindRetryDelayMs: number;
+  private readonly heartbeatIntervalMs: number;
   private readonly decoder = new NativeMessageDecoder();
   private transport: ExtensionTransport | null = null;
   private open = false;
   private binding = false;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private httpErrorMessage: string | undefined;
 
   private readonly onData = (chunk: Buffer | string) => {
@@ -52,6 +55,7 @@ export class NativeHostSession {
     this.stderr = options.stderr ?? process.stderr;
     this.bindRetries = Math.max(0, options.bindRetries ?? 6);
     this.bindRetryDelayMs = Math.max(10, options.bindRetryDelayMs ?? 150);
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
 
     this.bridge = new BrowsmeBridgeServer({
       host: options.host ?? "127.0.0.1",
@@ -93,6 +97,7 @@ export class NativeHostSession {
     this.transport = transport;
     this.bridge.attachTransport(transport);
     this.input.on("data", this.onData);
+    this.startHeartbeat();
 
     await this.bindHttpWithRetries();
     return { httpUrl: this.bridge.httpUrl, httpError: this.httpErrorMessage };
@@ -100,12 +105,30 @@ export class NativeHostSession {
 
   async stop(): Promise<void> {
     this.open = false;
+    this.stopHeartbeat();
     this.input.off("data", this.onData);
     if (this.transport) {
       this.bridge.detachTransport(this.transport);
       this.transport = null;
     }
     await this.bridge.stop();
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    if (this.heartbeatIntervalMs <= 0) return;
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.open) return;
+      this.sendNative({ type: "ping", timestamp: Date.now() });
+    }, this.heartbeatIntervalMs);
+    this.heartbeatTimer.unref?.();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
   }
 
   private async bindHttpWithRetries(): Promise<void> {

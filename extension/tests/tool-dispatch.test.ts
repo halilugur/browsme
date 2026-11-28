@@ -539,4 +539,81 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
       vi.useRealTimers();
     }
   });
+
+  it("auto-reconnects native host on transient disconnect but not on not-found or manual disconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      const msgListeners: Array<(msg: unknown) => void> = [];
+      const discListeners: Array<() => void> = [];
+      const connectNative = vi.fn(() => {
+        msgListeners.length = 0;
+        discListeners.length = 0;
+        return {
+          postMessage: vi.fn((msg: { type?: string }) => {
+            if (msg.type === "ping") {
+              setTimeout(() => {
+                for (const fn of [...msgListeners]) {
+                  fn({ type: "pong", httpUrl: "http://127.0.0.1:9229" });
+                }
+              }, 0);
+            }
+          }),
+          disconnect: vi.fn(),
+          onMessage: {
+            addListener: (fn: (msg: unknown) => void) => msgListeners.push(fn),
+            removeListener: (fn: (msg: unknown) => void) => {
+              const i = msgListeners.indexOf(fn);
+              if (i >= 0) msgListeners.splice(i, 1);
+            }
+          },
+          onDisconnect: {
+            addListener: (fn: () => void) => discListeners.push(fn),
+            removeListener: (fn: () => void) => {
+              const i = discListeners.indexOf(fn);
+              if (i >= 0) discListeners.splice(i, 1);
+            }
+          }
+        };
+      });
+
+      const chromeGlobal = (globalThis as unknown as {
+        chrome: { runtime: Record<string, unknown> };
+      }).chrome;
+      chromeGlobal.runtime.connectNative = connectNative;
+
+      const bm = new BridgeManager((t, a, s) => registry.execute(t, a, s));
+      const p1 = bm.pingNativeHost("com.browsme.host");
+      await vi.advanceTimersByTimeAsync(10);
+      expect((await p1).ok).toBe(true);
+      expect(connectNative).toHaveBeenCalledTimes(1);
+
+      // Transient disconnect -> schedules 1s reconnect automatically
+      chromeGlobal.runtime.lastError = { message: "Native host exited" };
+      for (const fn of [...discListeners]) fn();
+      chromeGlobal.runtime.lastError = undefined;
+      expect(bm.isNativeConnected()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(connectNative).toHaveBeenCalledTimes(2);
+      expect(bm.isNativeConnected()).toBe(true);
+
+      // Manual disconnect -> must NOT auto-reconnect
+      bm.disconnectNativeHost(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(connectNative).toHaveBeenCalledTimes(2);
+
+      // "Specified native messaging host not found" -> must NOT auto-reconnect
+      const p2 = bm.pingNativeHost("com.browsme.host");
+      await vi.advanceTimersByTimeAsync(10);
+      await p2;
+      chromeGlobal.runtime.lastError = { message: "Specified native messaging host not found." };
+      for (const fn of [...discListeners]) fn();
+      chromeGlobal.runtime.lastError = undefined;
+      expect(bm.getStatus().native.state).toBe("unavailable");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(connectNative).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

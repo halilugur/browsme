@@ -186,4 +186,38 @@ describe("Chrome Native Messaging framing, embedded HTTP bridge, and extension I
     expect(pong.httpUrl).toBeUndefined();
     expect(String(pong.httpError)).toContain("Port in use");
   });
+
+  it("emits periodic keepalive heartbeats and stops cleanly on session.stop()", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const stderr = new PassThrough();
+    const decoder = new NativeMessageDecoder();
+    const pings: Array<Record<string, unknown>> = [];
+
+    output.on("data", (chunk: Buffer) => {
+      for (const msg of decoder.push(chunk)) {
+        pings.push(msg as Record<string, unknown>);
+      }
+    });
+
+    const session = new NativeHostSession({
+      input,
+      output,
+      stderr,
+      host: "127.0.0.1",
+      port: 0,
+      heartbeatIntervalMs: 25
+    });
+    cleanups.push(() => session.stop());
+
+    await session.start();
+    await new Promise((r) => setTimeout(r, 85));
+    await session.stop();
+
+    expect(pings.length).toBeGreaterThanOrEqual(2);
+    expect(pings.every((p) => p.type === "ping")).toBe(true);
+    const countAfterStop = pings.length;
+    await new Promise((r) => setTimeout(r, 60));
+    expect(pings.length).toBe(countAfterStop);
+  });
 });
