@@ -313,6 +313,14 @@ declare global {
       }
     }
 
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      const parentLabel = el.closest("label");
+      if (parentLabel) {
+        const t = getDirectText(parentLabel) || cleanText(parentLabel.textContent, 100);
+        if (t) return t;
+      }
+    }
+
     if (tag === "input") {
       const inp = el as HTMLInputElement;
       const type = (el.getAttribute("type") || "").toLowerCase();

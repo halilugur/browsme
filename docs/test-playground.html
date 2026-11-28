@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Browsme E2E Test Playground</title>
+  <style>
+    :root {
+      --bg: #090c10;
+      --card: #11161d;
+      --border: #1e2835;
+      --cyan: #00f0ff;
+      --text: #ecf6f9;
+      --muted: #8fa3b5;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }
+    h1 { margin: 0; font-size: 22px; color: var(--cyan); }
+    .subtitle { color: var(--muted); font-size: 13px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    h2 {
+      margin: 0 0 12px 0;
+      font-size: 15px;
+      color: var(--cyan);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+    input[type="text"],
+    input[type="password"],
+    textarea,
+    select {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0b0f14;
+      color: var(--text);
+      font-size: 14px;
+    }
+    button, .btn-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 6px 6px 0 0;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(0, 240, 255, 0.35);
+      background: rgba(0, 240, 255, 0.1);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+    }
+    button:hover, .btn-label:hover { background: rgba(0, 240, 255, 0.2); }
+    .box-row { display: flex; gap: 12px; margin-top: 10px; flex-wrap: wrap; }
+    .interactive-box {
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px dashed var(--cyan);
+      background: rgba(0, 240, 255, 0.05);
+      font-size: 13px;
+      min-width: 130px;
+      text-align: center;
+      cursor: pointer;
+    }
+    #drag-target, #file-dropzone {
+      min-height: 76px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px dashed rgba(0, 240, 255, 0.45);
+      border-radius: 10px;
+      padding: 12px;
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    #drag-target.done, #file-dropzone.done {
+      border-color: var(--ok);
+      color: var(--ok);
+    }
+    iframe {
+      width: 100%;
+      height: 110px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #0b0f14;
+    }
+    pre {
+      background: #0b0f14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 12px;
+      color: #a5f3fc;
+      overflow-x: auto;
+      margin: 10px 0 0;
+    }
+    .spacer {
+      height: 480px;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 20px;
+      margin-top: 24px;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Browsme E2E Test Playground</h1>
+      <div class="subtitle">All-in-one verification surface for DOM, CDP pointer/keyboard, Shadow DOM, iframes, dialogs, and unlimited uploads</div>
+    </div>
+    <div id="status-badge">Ready</div>
+  </header>
+
+  <div class="grid">
+    <!-- 1. Forms & Sensitive Input -->
+    <section>
+      <h2>1. Forms &amp; Sensitive Redaction</h2>
+      <form id="test-form" onsubmit="event.preventDefault(); window.__markSubmit();">
+        <label for="name-input">Full Name</label>
+        <input id="name-input" type="text" placeholder="Enter your name" />
+
+        <label for="bio-input">Notes / Bio</label>
+        <textarea id="bio-input" rows="2" placeholder="Enter notes"></textarea>
+
+        <label for="role-select">Role</label>
+        <select id="role-select">
+          <option value="viewer">Viewer</option>
+          <option value="maintainer">Maintainer</option>
+          <option value="admin">Admin</option>
+        </select>
+
+        <label style="display:flex; align-items:center; gap:8px; margin-top:10px; color:var(--text);">
+          <input id="agree-check" type="checkbox" /> Accept automated test policy
+        </label>
+
+        <label for="secret-pass">Secret Token</label>
+        <input id="secret-pass" type="password" placeholder="Secret password" />
+
+        <button id="submit-btn" type="submit">Submit Form</button>
+      </form>
+    </section>
+
+    <!-- 2. Pointer, Keyboard & Popups -->
+    <section>
+      <h2>2. Pointer, Keyboard &amp; Popups</h2>
+      <div>
+        <button id="click-btn" type="button">Single Click (0)</button>
+        <button id="dblclick-btn" type="button">Double Click (0)</button>
+        <button id="rclick-btn" type="button">Right Click (0)</button>
+      </div>
+      <div class="box-row">
+        <div id="hover-box" class="interactive-box">Hover Target</div>
+        <div id="drag-source" class="interactive-box">Drag Source</div>
+      </div>
+      <div id="drag-target">Pointer Drag Target (waiting)</div>
+
+      <label for="type-input">Keyboard Type / Hold Key Target</label>
+      <input id="type-input" type="text" placeholder="Focus & type here" />
+
+      <div style="margin-top:10px;">
+        <a id="popup-link" href="/popup.html" target="_blank" style="color:var(--cyan);">Open Popup Tab (_blank)</a>
+      </div>
+    </section>
+
+    <!-- 3. File Uploads (Visible, Hidden, Shadow DOM, Drag-Drop) -->
+    <section>
+      <h2>3. File Uploads (All Modes)</h2>
+
+      <label for="visible-file">Visible File Input (Chunked Base64 / upload_image)</label>
+      <input id="visible-file" type="file" multiple />
+
+      <label for="hidden-file" class="btn-label" style="margin-top:12px;">Hidden Input Trigger Label</label>
+      <input id="hidden-file" type="file" style="display:none" multiple />
+
+      <div id="shadow-upload-host" style="margin-top:12px;"></div>
+
+      <div id="file-dropzone">Drop Local Files Here (CDP DragEvent)</div>
+    </section>
+
+    <!-- 4. Iframe, Diagnostics & Dialogs -->
+    <section>
+      <h2>4. Iframe, Diagnostics &amp; Dialogs</h2>
+      <iframe id="child-frame" src="/iframe.html" title="Child Frame"></iframe>
+
+      <div style="margin-top:8px;">
+        <button id="console-btn" type="button">Emit Console + Fetch</button>
+        <button id="dialog-btn" type="button">Trigger Confirm</button>
+      </div>
+      <pre id="state-preview">window.__testState initializing...</pre>
+    </section>
+  </div>
+
+  <div class="spacer">
+    <div id="bottom-marker">Bottom Scroll Marker — Browsme reached bottom!</div>
+  </div>
+
+  <script>
+    window.__testState = {
+      submits: 0,
+      clicks: 0,
+      doubleClicks: 0,
+      rightClicks: 0,
+      hovers: 0,
+      pointerDrags: 0,
+      keysDown: [],
+      visibleFiles: [],
+      visibleFileBytes: 0,
+      hiddenFiles: [],
+      hiddenFileBytes: 0,
+      shadowFiles: [],
+      shadowFileBytes: 0,
+      droppedFiles: [],
+      droppedBytes: 0,
+      confirmResult: null,
+      fetchCompleted: false
+    };
+
+    function refreshPreview() {
+      document.getElementById("state-preview").textContent = JSON.stringify(window.__testState, null, 2);
+    }
+
+    window.__markSubmit = () => {
+      window.__testState.submits += 1;
+      document.getElementById("status-badge").textContent = "Submitted #" + window.__testState.submits;
+      refreshPreview();
+    };
+
+    document.getElementById("click-btn").addEventListener("click", () => {
+      window.__testState.clicks += 1;
+      document.getElementById("click-btn").textContent = "Single Click (" + window.__testState.clicks + ")";
+      refreshPreview();
+    });
+
+    document.getElementById("dblclick-btn").addEventListener("dblclick", () => {
+      window.__testState.doubleClicks += 1;
+      document.getElementById("dblclick-btn").textContent = "Double Click (" + window.__testState.doubleClicks + ")";
+      refreshPreview();
+    });
+
+    document.getElementById("rclick-btn").addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      window.__testState.rightClicks += 1;
+      document.getElementById("rclick-btn").textContent = "Right Click (" + window.__testState.rightClicks + ")";
+      refreshPreview();
+    });
+
+    document.getElementById("hover-box").addEventListener("mouseenter", () => {
+      window.__testState.hovers += 1;
+      document.getElementById("hover-box").textContent = "Hovered (" + window.__testState.hovers + ")";
+      refreshPreview();
+    });
+
+    let dragStarted = false;
+    document.getElementById("drag-source").addEventListener("mousedown", () => {
+      dragStarted = true;
+    });
+    document.getElementById("drag-target").addEventListener("mouseup", () => {
+      if (dragStarted) {
+        dragStarted = false;
+        window.__testState.pointerDrags += 1;
+        const el = document.getElementById("drag-target");
+        el.classList.add("done");
+        el.textContent = "Pointer Dragged (" + window.__testState.pointerDrags + ")";
+        refreshPreview();
+      }
+    });
+
+    document.getElementById("type-input").addEventListener("keydown", (e) => {
+      window.__testState.keysDown.push(e.key);
+      if (window.__testState.keysDown.length > 25) window.__testState.keysDown.shift();
+      refreshPreview();
+    });
+
+    document.getElementById("visible-file").addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      window.__testState.visibleFiles = files.map((f) => f.name);
+      window.__testState.visibleFileBytes = files.reduce((s, f) => s + f.size, 0);
+      refreshPreview();
+    });
+
+    document.getElementById("hidden-file").addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      window.__testState.hiddenFiles = files.map((f) => f.name);
+      window.__testState.hiddenFileBytes = files.reduce((s, f) => s + f.size, 0);
+      refreshPreview();
+    });
+
+    // Open Shadow DOM file input
+    const shadowHost = document.getElementById("shadow-upload-host");
+    const shadowRoot = shadowHost.attachShadow({ mode: "open" });
+    shadowRoot.innerHTML =
+      '<div style="padding:10px;border:1px solid #1e2835;border-radius:8px;">' +
+      '<div style="font-size:12px;color:#8fa3b5;margin-bottom:6px;">Shadow DOM File Input</div>' +
+      '<input id="shadow-file" type="file" multiple />' +
+      '</div>';
+    shadowRoot.getElementById("shadow-file").addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      window.__testState.shadowFiles = files.map((f) => f.name);
+      window.__testState.shadowFileBytes = files.reduce((s, f) => s + f.size, 0);
+      refreshPreview();
+    });
+
+    // File dropzone
+    const dropzone = document.getElementById("file-dropzone");
+    dropzone.addEventListener("dragenter", (e) => e.preventDefault());
+    dropzone.addEventListener("dragover", (e) => e.preventDefault());
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+      window.__testState.droppedFiles = files.map((f) => f.name);
+      window.__testState.droppedBytes = files.reduce((s, f) => s + f.size, 0);
+      dropzone.classList.add("done");
+      dropzone.textContent = "Dropped: " + window.__testState.droppedFiles.join(", ");
+      refreshPreview();
+    });
+
+    window.__emitDiagnostics = async () => {
+      console.log("Browsme playground diagnostic log");
+      console.error("Browsme playground simulated error");
+      const r = await fetch("/api/ping?token=topsecret123");
+      window.__testState.fetchCompleted = r.ok;
+      refreshPreview();
+      return window.__testState.fetchCompleted;
+    };
+
+    document.getElementById("console-btn").addEventListener("click", () => {
+      void window.__emitDiagnostics();
+    });
+
+    document.getElementById("dialog-btn").addEventListener("click", () => {
+      window.__testState.confirmResult = window.confirm("Confirm Browsme test?");
+      refreshPreview();
+    });
+
+    refreshPreview();
+  </script>
+</body>
+</html>

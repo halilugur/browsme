@@ -199,9 +199,17 @@ export async function handleFormInput(
     target: { tabId, frameIds: [frameId] },
     func: (targetRef: string, newValue: string | boolean | number) => {
       const entry = window.__browsmeElementMap?.[targetRef];
-      const el = entry?.deref();
+      let el = entry?.deref();
       if (!el || !el.isConnected) {
         return { ok: false, errorCode: "ref_stale", error: `Element '${targetRef}' not found or removed.` };
+      }
+
+      if (el.tagName.toLowerCase() === "label") {
+        const forId = (el as HTMLLabelElement).htmlFor;
+        const resolved =
+          (forId ? document.getElementById(forId) : null) ||
+          el.querySelector('input:not([type="hidden"]), textarea, select, [contenteditable="true"]');
+        if (resolved) el = resolved;
       }
 
       el.scrollIntoView({ behavior: "instant", block: "center" });
