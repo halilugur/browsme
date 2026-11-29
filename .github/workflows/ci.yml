@@ -38,6 +38,9 @@ jobs:
       - name: Build and validate Chrome Web Store package
         run: npm run package:extension
 
+      - name: Real-Chrome end-to-end test (loads extension/dist)
+        run: npm run test:e2e
+
       - name: Upload extension zip artifact
         uses: actions/upload-artifact@v4
         with:

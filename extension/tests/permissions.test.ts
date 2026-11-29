@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, type BrowsmeSettings } from "@browsme/shared";
-import { evaluatePermissionPolicy } from "../src/background/permissions.js";
+import { evaluatePermissionPolicy, migrateSettings } from "../src/background/permissions.js";
 
 describe("Permission policy evaluation", () => {
   const mkSettings = (patch: Partial<BrowsmeSettings> = {}): BrowsmeSettings => ({
@@ -75,5 +75,16 @@ describe("Permission policy evaluation", () => {
       "https://docs.example.com/page"
     );
     expect(granted.status).toBe("allow");
+  });
+
+  it("migrates v1 settings so the status banner turns on once", () => {
+    const stored = { indicators: { ...DEFAULT_SETTINGS.indicators, showStatusBanner: false } };
+    const merged = { ...structuredClone(DEFAULT_SETTINGS), ...stored } as BrowsmeSettings;
+    const migrated = migrateSettings(merged, stored as Partial<BrowsmeSettings>);
+    expect(migrated.indicators.showStatusBanner).toBe(true);
+    expect(migrated.settingsVersion).toBe(2);
+    // A user who turns it off again on v2 keeps it off
+    const v2 = { ...migrated, indicators: { ...migrated.indicators, showStatusBanner: false } };
+    expect(migrateSettings(v2, v2).indicators.showStatusBanner).toBe(false);
   });
 });

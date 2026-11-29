@@ -1,5 +1,7 @@
+import { t } from "../ui/i18n.js";
 import {
   DEFAULT_SETTINGS,
+  SETTINGS_VERSION,
   extractDomain,
   matchesUrlPattern,
   type BrowsmeSettings,
@@ -11,6 +13,15 @@ import {
 
 const SETTINGS_KEY = "browsme_settings";
 const DOMAIN_GRANTS_KEY = "browsme_domain_grants";
+export const PERMISSION_TIMEOUT_MS = 120_000;
+
+function clearNotification(id: string): void {
+  try {
+    chrome.notifications?.clear?.(id, () => void chrome.runtime.lastError);
+  } catch {
+    // Ignore
+  }
+}
 
 export type PolicyEvaluation =
   | { status: "allow" }
@@ -92,7 +103,11 @@ export class PermissionManager {
     try {
       const data = await chrome.storage.local.get([SETTINGS_KEY, DOMAIN_GRANTS_KEY]);
       if (data[SETTINGS_KEY]) {
-        this.settings = mergeSettings(DEFAULT_SETTINGS, data[SETTINGS_KEY]);
+        const stored = data[SETTINGS_KEY] as Partial<BrowsmeSettings>;
+        this.settings = migrateSettings(mergeSettings(DEFAULT_SETTINGS, stored), stored);
+        if (stored.settingsVersion !== SETTINGS_VERSION) {
+          await chrome.storage.local.set({ [SETTINGS_KEY]: this.settings });
+        }
       }
       if (Array.isArray(data[DOMAIN_GRANTS_KEY])) {
         this.grantedDomains = new Set(
@@ -186,8 +201,12 @@ export class PermissionManager {
       chrome.notifications?.create?.(requestId, {
         type: "basic",
         iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
-        title: "Browsme Approval Needed",
-        message: `${tool.name} on ${request.domain}`
+        title: t("Browsme Approval Needed"),
+        message: t("{tool} on {domain}", { tool: tool.name, domain: request.domain }),
+        contextMessage: t("Click to review in the Side Panel"),
+        buttons: [{ title: t("Allow once") }, { title: t("Deny") }],
+        requireInteraction: true,
+        priority: 2
       });
     } catch {
       // Notifications optional
@@ -196,9 +215,10 @@ export class PermissionManager {
     const allowed = await new Promise<boolean | "timeout">((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
+        clearNotification(requestId);
         this.onChangeCallback?.();
         resolve("timeout");
-      }, 60_000);
+      }, PERMISSION_TIMEOUT_MS);
 
       this.pending.set(requestId, {
         request,
@@ -211,7 +231,7 @@ export class PermissionManager {
     if (allowed === "timeout") {
       return {
         allowed: false,
-        error: `Permission prompt timed out after 60s for '${tool.name}' on '${request.domain}'.`,
+        error: `Permission prompt timed out after ${PERMISSION_TIMEOUT_MS / 1000}s for '${tool.name}' on '${request.domain}'.`,
         errorCode: "permission_timeout"
       };
     }
@@ -230,6 +250,7 @@ export class PermissionManager {
     if (!waiter) return false;
     clearTimeout(waiter.timer);
     this.pending.delete(requestId);
+    clearNotification(requestId);
 
     if (decision === "allow_domain" && waiter.request.domain && waiter.request.domain !== "(browser)") {
       this.grantedDomains.add(waiter.request.domain);
@@ -242,6 +263,23 @@ export class PermissionManager {
     this.onChangeCallback?.();
     return true;
   }
+}
+
+/** Upgrade settings saved by older builds. */
+export function migrateSettings(
+  merged: BrowsmeSettings,
+  stored: Partial<BrowsmeSettings>
+): BrowsmeSettings {
+  const from = stored.settingsVersion ?? 1;
+  const next = structuredClone(merged);
+  if (from < 2) {
+    // v2: the status banner (current action + Stop) is on by default so users
+    // can always tell the agent is working; it used to be saved as false.
+    next.indicators.showStatusBanner = true;
+    next.indicators.playNotificationSound = false;
+  }
+  next.settingsVersion = SETTINGS_VERSION;
+  return next;
 }
 
 function mergeSettings(

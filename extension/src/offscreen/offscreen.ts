@@ -361,6 +361,31 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === "OFFSCREEN_CLIPBOARD") {
+    // Offscreen documents are never focused, so navigator.clipboard is unavailable;
+    // execCommand on a textarea is the supported path (requires clipboardRead/Write).
+    try {
+      const ta = document.createElement("textarea");
+      document.body.appendChild(ta);
+      if (message.op === "write") {
+        ta.value = String(message.text ?? "");
+        ta.select();
+        const ok = document.execCommand("copy");
+        ta.remove();
+        sendResponse(ok ? { success: true } : { success: false, error: "execCommand('copy') failed" });
+      } else {
+        ta.focus();
+        const ok = document.execCommand("paste");
+        const text = ta.value;
+        ta.remove();
+        sendResponse(ok ? { success: true, text } : { success: false, error: "execCommand('paste') failed" });
+      }
+    } catch (err) {
+      sendResponse({ success: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    return false;
+  }
+
   if (message.type === "REVOKE_BLOB_URL") {
     if (typeof message.blobUrl === "string") {
       URL.revokeObjectURL(message.blobUrl);

@@ -7,6 +7,7 @@ import {
   type PermissionMode
 } from "@browsme/shared";
 import { brandLogoSvg, icon } from "../ui/icons.js";
+import { t as tl } from "../ui/i18n.js";
 
 let snapshot: ExtensionStateSnapshot | null = null;
 let saveNotice = "";
@@ -38,7 +39,7 @@ async function load(): Promise<void> {
 
 async function savePatch(patch: Partial<BrowsmeSettings>): Promise<void> {
   await sendMsg({ type: "UPDATE_SETTINGS", settings: patch });
-  saveNotice = "Settings saved";
+  saveNotice = tl("Settings saved");
   dirty = false;
   await load();
   setTimeout(() => {
@@ -113,11 +114,11 @@ function render(): void {
     el(
       "nav",
       { class: "side-nav" },
-      el("a", { href: "#sec-scope" }, icon("tabs", 15), "Access & Tabs"),
-      el("a", { href: "#sec-permissions" }, icon("shield", 15), "Permissions"),
-      el("a", { href: "#sec-bridge" }, icon("bridge", 15), "Bridge & MCP"),
-      el("a", { href: "#sec-indicators" }, icon("eye", 15), "Indicators & Idle"),
-      el("a", { href: "#sec-backup" }, icon("clock", 15), "Schedules & Backup")
+      el("a", { href: "#sec-scope" }, icon("tabs", 15), tl("Access & Tabs")),
+      el("a", { href: "#sec-permissions" }, icon("shield", 15), tl("Permissions")),
+      el("a", { href: "#sec-bridge" }, icon("bridge", 15), tl("Bridge & MCP")),
+      el("a", { href: "#sec-indicators" }, icon("eye", 15), tl("Indicators & Idle")),
+      el("a", { href: "#sec-backup" }, icon("clock", 15), tl("Schedules & Backup"))
     ),
     el(
       "div",
@@ -158,8 +159,8 @@ function render(): void {
   const renderScopeCards = () => {
     scopeCardsWrap.replaceChildren(
       ...([
-        ["all_tabs", "All Open Windows & Tabs", "Full browser access while separating Browsme tabs into a group."],
-        ["tab_group", "Isolated Tab Group Only", "Restricts Browsme strictly to tabs inside its managed group."]
+        ["all_tabs", tl("All Open Windows & Tabs"), tl("Full browser access while separating Browsme tabs into a group.")],
+        ["tab_group", tl("Isolated Tab Group Only"), tl("Restricts Browsme strictly to tabs inside its managed group.")]
       ] as const).map(([val, title, desc]) => {
         const card = el(
           "div",
@@ -201,7 +202,7 @@ function render(): void {
   };
   renderSwatches();
 
-  const saveScopeBtn = el("button", { class: "primary" }, icon("check", 14), "Save Access Settings");
+  const saveScopeBtn = el("button", { class: "primary" }, icon("check", 14), tl("Save Access Settings"));
   saveScopeBtn.addEventListener("click", () => {
     void savePatch({
       accessScope: selectedScope,
@@ -217,8 +218,8 @@ function render(): void {
     el(
       "div",
       { class: "card-head" },
-      el("h2", {}, icon("tabs", 16), "Access & Tab Grouping"),
-      el("p", {}, "Control which tabs Browsme can reach and how newly opened tabs are organized.")
+      el("h2", {}, icon("tabs", 16), tl("Access & Tab Grouping")),
+      el("p", {}, tl("Control which tabs Browsme can reach and how newly opened tabs are organized."))
     ),
     scopeCardsWrap,
     el(
@@ -227,16 +228,16 @@ function render(): void {
       el(
         "div",
         { class: "toggle-label" },
-        el("strong", {}, "Auto-group Browsme tabs"),
-        el("span", {}, "Place newly opened tabs and popups into a dedicated colored tab group.")
+        el("strong", {}, tl("Auto-group Browsme tabs")),
+        el("span", {}, tl("Place newly opened tabs and popups into a dedicated colored tab group."))
       ),
       autoGroupSwitch.node
     ),
     el(
       "div",
       { class: "grid-2" },
-      el("div", { class: "field" }, el("label", {}, "Group Title"), groupTitle),
-      el("div", { class: "field" }, el("label", {}, "Group Color"), swatchRow)
+      el("div", { class: "field" }, el("label", {}, tl("Group Title")), groupTitle),
+      el("div", { class: "field" }, el("label", {}, tl("Group Color")), swatchRow)
     ),
     el("div", { class: "row" }, saveScopeBtn)
   );
@@ -247,9 +248,9 @@ function render(): void {
   const renderPermCards = () => {
     permCardsWrap.replaceChildren(
       ...([
-        ["autonomous", "Autonomous", "Runs all tools immediately except blocked URLs."],
-        ["confirm_sensitive", "Confirm Sensitive", "Prompts before JS eval, uploads, cookies, storage, or dialogs."],
-        ["ask_per_domain", "Ask Per Domain", "Prompts once per domain until trusted."]
+        ["autonomous", tl("Autonomous"), tl("Runs all tools immediately except blocked URLs.")],
+        ["confirm_sensitive", tl("Confirm Sensitive"), tl("Prompts before JS eval, uploads, cookies, storage, or dialogs.")],
+        ["ask_per_domain", tl("Ask Per Domain"), tl("Prompts once per domain until trusted.")]
       ] as const).map(([val, title, desc]) => {
         const card = el(
           "div",
@@ -279,7 +280,7 @@ function render(): void {
   });
   allowedTa.value = s.allowedUrlPatterns.join("\n");
 
-  const savePermBtn = el("button", { class: "primary" }, icon("check", 14), "Save Permissions");
+  const savePermBtn = el("button", { class: "primary" }, icon("check", 14), tl("Save Permissions"));
   savePermBtn.addEventListener("click", () => {
     void savePatch({
       permissionMode: selectedPermMode,
@@ -292,7 +293,7 @@ function render(): void {
     "button",
     {},
     icon("trash", 13),
-    `Clear Trusted Domains (${snapshot.grantedDomains.length})`
+    tl("Clear Trusted Domains ({n})", { n: snapshot.grantedDomains.length })
   );
   clearGrantsBtn.addEventListener("click", async () => {
     await sendMsg({ type: "CLEAR_DOMAIN_GRANTS" });
@@ -305,15 +306,15 @@ function render(): void {
     el(
       "div",
       { class: "card-head" },
-      el("h2", {}, icon("shield", 16), "Permissions & URL Guardrails"),
-      el("p", {}, "Define approval prompts and wildcard host rules.")
+      el("h2", {}, icon("shield", 16), tl("Permissions & URL Guardrails")),
+      el("p", {}, tl("Define approval prompts and wildcard host rules."))
     ),
     permCardsWrap,
     el(
       "div",
       { class: "grid-2" },
-      el("div", { class: "field" }, el("label", {}, "Blocked URL Patterns"), blockedTa),
-      el("div", { class: "field" }, el("label", {}, "Always Allowed Patterns"), allowedTa)
+      el("div", { class: "field" }, el("label", {}, tl("Blocked URL Patterns")), blockedTa),
+      el("div", { class: "field" }, el("label", {}, tl("Always Allowed Patterns")), allowedTa)
     ),
     el("div", { class: "row" }, savePermBtn, clearGrantsBtn)
   );
@@ -324,12 +325,19 @@ function render(): void {
   const wsTokenInp = el("input", {
     type: "password",
     value: s.bridge.authToken,
-    placeholder: "Optional token"
+    placeholder: tl("Optional token")
+  });
+  const genTokenBtn = el("button", { type: "button" }, icon("refresh", 13), tl("Generate"));
+  genTokenBtn.addEventListener("click", () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    wsTokenInp.value = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    wsTokenInp.type = "text";
+    dirty = true;
   });
   const autoConnSwitch = makeSwitch(s.bridge.autoConnect);
   const nativeHostInp = el("input", { type: "text", value: s.bridge.nativeHostName });
 
-  const saveBridgeBtn = el("button", { class: "primary" }, icon("check", 14), "Save Bridge");
+  const saveBridgeBtn = el("button", { class: "primary" }, icon("check", 14), tl("Save Bridge"));
   saveBridgeBtn.addEventListener("click", () => {
     void savePatch({
       bridge: {
@@ -346,7 +354,7 @@ function render(): void {
     "button",
     {},
     icon("bridge", 13),
-    wsState === "connected" ? "Disconnect WebSocket" : "Connect WebSocket"
+    wsState === "connected" ? tl("Disconnect WebSocket") : tl("Connect WebSocket")
   );
   connectBtn.addEventListener("click", async () => {
     await sendMsg({
@@ -355,7 +363,7 @@ function render(): void {
     await load();
   });
 
-  const pingNativeBtn = el("button", {}, icon("refresh", 13), "Ping Native Host");
+  const pingNativeBtn = el("button", {}, icon("refresh", 13), tl("Ping Native Host"));
   pingNativeBtn.addEventListener("click", async () => {
     await sendMsg({ type: "NATIVE_PING" });
     await load();
@@ -368,9 +376,9 @@ function render(): void {
   const renderBridgeTransportUi = () => {
     transportCardsWrap.replaceChildren(
       ...([
-        ["native", "Native Host", "Recommended. Embedded HTTP/CLI/MCP bridge on 127.0.0.1:9229 via Chrome stdio."],
-        ["websocket", "WebSocket", "Remote / Docker / standalone bridge daemon mode without Native Host."],
-        ["both", "Both", "Run Native Host stdio alongside a standalone WebSocket connection."]
+        ["native", "Native Host", tl("Recommended. Embedded HTTP/CLI/MCP bridge on 127.0.0.1:9229 via Chrome stdio.")],
+        ["websocket", "WebSocket", tl("Remote / Docker / standalone bridge daemon mode without Native Host.")],
+        ["both", tl("Both"), tl("Run Native Host stdio alongside a standalone WebSocket connection.")]
       ] as Array<[BridgeTransportMode, string, string]>).map(([val, title, desc]) => {
         const card = el(
           "label",
@@ -392,13 +400,13 @@ function render(): void {
       const nativeInfoText = snapshot?.bridgeStatus.native.lastError
         ? snapshot.bridgeStatus.native.lastError
         : nativeHttpUrl
-          ? `Embedded HTTP / CLI / MCP endpoint listening at ${nativeHttpUrl}`
-          : "Chrome starts com.browsme.host automatically and exposes http://127.0.0.1:9229.";
+          ? tl("Embedded HTTP / CLI / MCP endpoint listening at {url}", { url: nativeHttpUrl })
+          : tl("Chrome starts com.browsme.host automatically and exposes http://127.0.0.1:9229.");
       detailNodes.push(
         el(
           "div",
           { class: "field" },
-          el("label", {}, "Native Messaging Host"),
+          el("label", {}, tl("Native Messaging Host")),
           nativeHostInp,
           el(
             "span",
@@ -417,8 +425,7 @@ function render(): void {
         el(
           "div",
           { class: "grid-2" },
-          el("div", { class: "field" }, el("label", {}, "WebSocket Bridge URL"), wsUrlInp),
-          el("div", { class: "field" }, el("label", {}, "Auth Token"), wsTokenInp)
+          el("div", { class: "field" }, el("label", {}, tl("WebSocket Bridge URL")), wsUrlInp)
         ),
         el(
           "label",
@@ -426,14 +433,27 @@ function render(): void {
           el(
             "div",
             { class: "toggle-label" },
-            el("strong", {}, "Auto-connect WebSocket on startup"),
-            el("span", {}, "Enable when running a persistent external WebSocket daemon.")
+            el("strong", {}, tl("Auto-connect WebSocket on startup")),
+            el("span", {}, tl("Enable when running a persistent external WebSocket daemon."))
           ),
           autoConnSwitch.node
         )
       );
     }
 
+    detailNodes.push(
+      el(
+        "div",
+        { class: "field" },
+        el("label", {}, tl("API Token (HTTP / CLI / MCP / WebSocket)")),
+        el("div", { class: "row" }, wsTokenInp, genTokenBtn),
+        el(
+          "span",
+          { class: "muted", style: "font-size:11.5px;" },
+          tl("When set, every local bridge request must send this token. Use it as BROWSME_TOKEN for the CLI and MCP server. Empty = any local process may control the browser.")
+        )
+      )
+    );
     bridgeDetailsWrap.replaceChildren(...detailNodes);
     bridgeActionsWrap.replaceChildren(
       saveBridgeBtn,
@@ -457,7 +477,7 @@ function render(): void {
     "button",
     { type: "button", class: "copy-code-btn" },
     icon(copiedSnippet ? "check" : "copy", 12),
-    copiedSnippet ? "Copied" : "Copy"
+    copiedSnippet ? tl("Copied") : tl("Copy")
   );
   copySnippetBtn.addEventListener("click", () => {
     void navigator.clipboard.writeText(protocolExample);
@@ -475,8 +495,8 @@ function render(): void {
     el(
       "div",
       { class: "card-head" },
-      el("h2", {}, icon("bridge", 16), "External Bridge & Native Messaging"),
-      el("p", {}, "Native Host serves the local HTTP/CLI/MCP bridge on http://127.0.0.1:9229 automatically without a separate daemon.")
+      el("h2", {}, icon("bridge", 16), tl("External Bridge & Native Messaging")),
+      el("p", {}, tl("Native Host serves the local HTTP/CLI/MCP bridge on http://127.0.0.1:9229 automatically without a separate daemon."))
     ),
     transportCardsWrap,
     bridgeDetailsWrap,
@@ -484,7 +504,7 @@ function render(): void {
     el(
       "div",
       { class: "field" },
-      el("label", {}, "JSON-RPC Tool Request Envelope"),
+      el("label", {}, tl("JSON-RPC Tool Request Envelope")),
       el("div", { class: "code-box" }, el("pre", {}, protocolExample), copySnippetBtn)
     )
   );
@@ -512,7 +532,7 @@ function render(): void {
     value: String(s.indicators.autoCloseAgentTabsSec ?? 30)
   });
 
-  const saveVisualsBtn = el("button", { class: "primary" }, icon("check", 14), "Save Indicator Settings");
+  const saveVisualsBtn = el("button", { class: "primary" }, icon("check", 14), tl("Save Indicator Settings"));
   saveVisualsBtn.addEventListener("click", () => {
     const hideSec = Math.max(0, Number(autoHideInp.value) || 0);
     const detachSec = Math.max(0, Number(autoDetachInp.value) || 0);
@@ -546,26 +566,26 @@ function render(): void {
     el(
       "div",
       { class: "card-head" },
-      el("h2", {}, icon("eye", 16), "Visual Indicators & Idle Cleanup"),
-      el("p", {}, "Configure on-page overlays and automatic detach/tab cleanup when automation finishes.")
+      el("h2", {}, icon("eye", 16), tl("Visual Indicators & Idle Cleanup")),
+      el("p", {}, tl("Configure on-page overlays and automatic detach/tab cleanup when automation finishes."))
     ),
-    mkToggleRow("Viewport border glow", "Highlights active external automation around the page edge.", glowSw.node),
+    mkToggleRow("Viewport border glow", tl("Highlights active external automation around the page edge."), glowSw.node),
     mkToggleRow("Status banner pill", "Shows what the agent is doing (e.g. \u201cClicking\u201d) with a Stop button at the top of the page.", bannerSw.node),
-    mkToggleRow("Phantom cursor & click ripples", "Animates cursor travel before clicks and scrolls.", cursorSw.node),
-    mkToggleRow("Floating action labels", "Displays brief action captions near the cursor.", labelsSw.node),
-    mkToggleRow("Redact sensitive inputs", "Masks passwords and OTP fields in the accessibility tree.", redactSw.node),
+    mkToggleRow("Phantom cursor & click ripples", tl("Animates cursor travel before clicks and scrolls."), cursorSw.node),
+    mkToggleRow("Floating action labels", tl("Displays brief action captions near the cursor."), labelsSw.node),
+    mkToggleRow("Redact sensitive inputs", tl("Masks passwords and OTP fields in the accessibility tree."), redactSw.node),
     el(
       "div",
       { class: "grid-3" },
-      el("div", { class: "field" }, el("label", {}, "Auto-hide indicators (sec)"), autoHideInp),
-      el("div", { class: "field" }, el("label", {}, "Auto-detach debugger (sec, 0=stay)"), autoDetachInp),
-      el("div", { class: "field" }, el("label", {}, "Auto-close agent tabs (sec, 0=stay)"), autoCloseInp)
+      el("div", { class: "field" }, el("label", {}, tl("Auto-hide indicators (sec)")), autoHideInp),
+      el("div", { class: "field" }, el("label", {}, tl("Auto-detach debugger (sec, 0=stay)")), autoDetachInp),
+      el("div", { class: "field" }, el("label", {}, tl("Auto-close agent tabs (sec, 0=stay)")), autoCloseInp)
     ),
     el("div", { class: "row" }, saveVisualsBtn)
   );
 
   // 5. Schedules & Backup
-  const exportBtn = el("button", {}, icon("download", 14), "Export Settings JSON");
+  const exportBtn = el("button", {}, icon("download", 14), tl("Export Settings JSON"));
   exportBtn.addEventListener("click", () => {
     // Never write the bridge auth token into a file that may be shared.
     const exported = {
@@ -580,7 +600,7 @@ function render(): void {
   });
 
   const shortcutRows = snapshot.shortcuts.map((sc) => {
-    const delBtn = el("button", { class: "danger" }, icon("trash", 12), "Delete");
+    const delBtn = el("button", { class: "danger" }, icon("trash", 12), tl("Delete"));
     delBtn.addEventListener("click", async () => {
       await sendMsg({ type: "SHORTCUT_DELETE", id: sc.id });
       await load();
@@ -607,8 +627,8 @@ function render(): void {
     el(
       "div",
       { class: "card-head" },
-      el("h2", {}, icon("clock", 16), "Scheduled Shortcuts & Backup"),
-      el("p", {}, `${snapshot.shortcuts.length} saved workflow shortcut(s).`)
+      el("h2", {}, icon("clock", 16), tl("Scheduled Shortcuts & Backup")),
+      el("p", {}, tl("{n} saved workflow shortcut(s).", { n: snapshot.shortcuts.length }))
     ),
     ...shortcutRows,
     el("div", { class: "row" }, exportBtn)
@@ -620,8 +640,8 @@ function render(): void {
     el(
       "header",
       { class: "page-header" },
-      el("h1", {}, "Extension Settings"),
-      el("p", {}, "Configure browser access boundaries, security policies, local bridge connectivity, and idle behavior.")
+      el("h1", {}, tl("Extension Settings")),
+      el("p", {}, tl("Configure browser access boundaries, security policies, local bridge connectivity, and idle behavior."))
     ),
     scopeCard,
     permCard,

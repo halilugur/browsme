@@ -1,4 +1,4 @@
-export {};
+import { t } from "../ui/i18n.js";
 
 (() => {
   let recording = false;
@@ -106,6 +106,7 @@ export {};
       if (type === "checkbox" || type === "radio") return;
     }
 
+    if (tag === "input" && (el as HTMLInputElement).type.toLowerCase() === "file") return;
     const prev = inputTimers.get(el);
     if (prev) clearTimeout(prev);
 
@@ -148,6 +149,18 @@ export {};
     } else if (tag === "input") {
       const inp = el as HTMLInputElement;
       const type = inp.type.toLowerCase();
+      if (type === "file") {
+        emitEvent({
+          kind: "upload",
+          url: location.href,
+          ref: getRefForElement(el),
+          selector: cssPath(el),
+          label: getLabel(el),
+          tagName: tag,
+          fileCount: inp.files?.length ?? 0
+        });
+        return;
+      }
       if (type === "checkbox" || type === "radio") {
         emitEvent({
           kind: "input",
@@ -160,6 +173,21 @@ export {};
         });
       }
     }
+  }
+
+  let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+  function onScroll(e: Event): void {
+    if (!recording || !e.isTrusted) return;
+    if (e.target !== document && e.target !== document.documentElement) return;
+    if (scrollTimer) clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
+      emitEvent({
+        kind: "scroll",
+        url: location.href,
+        scrollPosition: [Math.round(window.scrollX), Math.round(window.scrollY)]
+      });
+    }, 400);
   }
 
   function onKeyDown(e: KeyboardEvent): void {
@@ -234,7 +262,7 @@ export {};
 
     const stopBtn = document.createElement("button");
     stopBtn.type = "button";
-    stopBtn.textContent = "Stop";
+    stopBtn.textContent = t("Stop");
     stopBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       chrome.runtime.sendMessage({ type: "WORKFLOW_STOP" }).catch(() => {});
@@ -247,7 +275,7 @@ export {};
 
   function updatePillCount(): void {
     if (countSpan) {
-      countSpan.textContent = `Recording • ${stepCount} step${stepCount === 1 ? "" : "s"}`;
+      countSpan.textContent = t("Recording • {n} step(s)", { n: stepCount }).replace("step(s)", stepCount === 1 ? "step" : "steps");
     }
   }
 
@@ -265,6 +293,7 @@ export {};
       document.addEventListener("input", onInput, true);
       document.addEventListener("change", onChange, true);
       document.addEventListener("keydown", onKeyDown, true);
+      document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     }
     showPill();
   }
@@ -276,6 +305,7 @@ export {};
       document.removeEventListener("input", onInput, true);
       document.removeEventListener("change", onChange, true);
       document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("scroll", onScroll, { capture: true });
     }
     hidePill();
   }

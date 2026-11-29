@@ -38,7 +38,11 @@ export interface IndicatorSettings {
   autoCloseAgentTabsSec: number;
 }
 
+export const SETTINGS_VERSION = 2;
+
 export interface BrowsmeSettings {
+  /** Schema version for migrations of stored settings. */
+  settingsVersion?: number;
   accessScope: AccessScope;
   autoGroupNewTabs: boolean;
   defaultGroupTitle: string;
@@ -68,10 +72,12 @@ export const DEFAULT_SENSITIVE_TOOLS: string[] = [
   "storage_manage",
   "downloads_manage",
   "handle_dialog",
-  "network_intercept"
+  "network_intercept",
+  "clipboard"
 ];
 
 export const DEFAULT_SETTINGS: BrowsmeSettings = {
+  settingsVersion: SETTINGS_VERSION,
   accessScope: "all_tabs",
   autoGroupNewTabs: true,
   defaultGroupTitle: "Browsme",
@@ -288,7 +294,7 @@ export interface ScheduleConfig {
 
 export interface RecordedWorkflowEvent {
   id: string;
-  kind: "click" | "input" | "select" | "key" | "navigate";
+  kind: "click" | "input" | "select" | "key" | "navigate" | "scroll" | "upload";
   timestamp: number;
   url?: string;
   tabId?: number;
@@ -300,6 +306,12 @@ export interface RecordedWorkflowEvent {
   value?: string | boolean;
   key?: string;
   isPassword?: boolean;
+  /** scroll: window scroll position after scrolling. */
+  scrollPosition?: [number, number];
+  /** scroll: position before the gesture (filled in by the step compiler). */
+  scrollFrom?: [number, number];
+  /** upload: number of files the user picked. */
+  fileCount?: number;
 }
 
 export interface WorkflowRecorderStatus {
@@ -392,6 +404,7 @@ export type ToolErrorCode =
   | "permission_denied"
   | "permission_timeout"
   | "aborted"
+  | "paused"
   | "cdp_error"
   | "ref_stale"
   | "element_not_found"

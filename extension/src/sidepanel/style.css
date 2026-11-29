@@ -862,3 +862,12 @@ textarea {
 @media (prefers-reduced-motion: reduce) {
   .activity-strip[data-running="true"] .activity-dot { animation: none; }
 }
+.activity-strip[data-paused="true"] {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+.activity-strip[data-paused="true"] .activity-dot {
+  background: var(--warn);
+  animation: none;
+  box-shadow: none;
+}

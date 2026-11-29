@@ -67,6 +67,15 @@ declare global {
       refId?: string | null,
       options?: A11yTreeOptions
     ) => A11yTreeResult;
+    __browsmeCollectMarks?: (max?: number) => Array<{
+      ref: string;
+      role: string;
+      name: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }>;
     __browsmeResolveElement?: (
       refId: string,
       scrollIntoView?: boolean
@@ -742,6 +751,43 @@ declare global {
         `Error generating accessibility tree: ${err instanceof Error ? err.message : String(err)}`
       );
     }
+  };
+
+  /** Visible interactive elements inside the viewport, for set-of-marks screenshots. */
+  window.__browsmeCollectMarks = function (max = 80) {
+    const out: Array<{ ref: string; role: string; name: string; x: number; y: number; width: number; height: number }> = [];
+    const seen = new Set<Element>();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const visit = (root: Document | ShadowRoot) => {
+      const all = root.querySelectorAll("*");
+      for (let i = 0; i < all.length && out.length < max; i++) {
+        const el = all[i]!;
+        const sr = (el as HTMLElement).shadowRoot;
+        if (sr) visit(sr);
+        if (seen.has(el) || !isInteractive(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4 || r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) continue;
+        if (!isVisible(el)) continue;
+        // Skip elements fully covered by something else (e.g. behind a modal).
+        const cx = Math.min(vw - 1, Math.max(0, r.left + r.width / 2));
+        const cy = Math.min(vh - 1, Math.max(0, r.top + r.height / 2));
+        const hit = (root as Document).elementFromPoint?.(cx, cy) ?? document.elementFromPoint(cx, cy);
+        if (hit && hit !== el && !el.contains(hit) && !hit.contains(el)) continue;
+        seen.add(el);
+        out.push({
+          ref: getOrCreateRef(el),
+          role: getRole(el),
+          name: cleanText(getAccessibleName(el, true) || extractSnippetText(el, 60), 60),
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height)
+        });
+      }
+    };
+    visit(document);
+    return out;
   };
 
   window.__browsmeResolveElement = function (

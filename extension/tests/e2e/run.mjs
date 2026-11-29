@@ -1,0 +1,383 @@
+#!/usr/bin/env node
+// Real-Chrome end-to-end test for the built extension (extension/dist).
+//
+// Launches Chrome with a throwaway profile over --remote-debugging-pipe, loads
+// the unpacked extension via CDP Extensions.loadUnpacked (requires
+// --enable-unsafe-extension-debugging, Chrome 126+), opens the extension's own
+// options page and drives tools exactly like the Side Panel does
+// (chrome.runtime.sendMessage EXECUTE_TOOL), against local fixture pages.
+//
+//   npm run build && npm run test:e2e
+//   CHROME_PATH=/path/to/chrome HEADFUL=1 npm run test:e2e
+//
+// No third-party dependencies.
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { framePage, mainPage, popupPage } from "./fixtures.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..", "..", "..");
+const distDir = path.join(repoRoot, "extension", "dist");
+
+function findChrome() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const candidates =
+    process.platform === "darwin"
+      ? [
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+          "/Applications/Chromium.app/Contents/MacOS/Chromium"
+        ]
+      : process.platform === "win32"
+        ? [
+            `${process.env.PROGRAMFILES}\\Google\\Chrome\\Application\\chrome.exe`,
+            `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`
+          ]
+        : ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"];
+  return candidates.find((c) => c && fs.existsSync(c));
+}
+
+// ---------- fixture servers ----------
+function serve(host, routes) {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url, "http://x");
+      const route = routes[url.pathname];
+      if (!route) {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      const [type, body, extraHeaders] = route();
+      res.writeHead(200, { "Content-Type": type, ...(extraHeaders || {}) });
+      res.end(body);
+    });
+    server.listen(0, host, () => resolve({ server, origin: `http://${host}:${server.address().port}` }));
+  });
+}
+
+// ---------- CDP over pipe ----------
+class PipeCdp {
+  constructor(proc) {
+    this.out = proc.stdio[3];
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = [];
+    let buf = "";
+    proc.stdio[4].on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let idx;
+      while ((idx = buf.indexOf("\0")) >= 0) {
+        const raw = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        const msg = JSON.parse(raw);
+        if (msg.id && this.pending.has(msg.id)) {
+          const { resolve, reject } = this.pending.get(msg.id);
+          this.pending.delete(msg.id);
+          if (msg.error) reject(new Error(`${msg.error.message} ${msg.error.data ?? ""}`));
+          else resolve(msg.result);
+        } else if (msg.method) {
+          for (const l of this.listeners) l(msg);
+        }
+      }
+    });
+  }
+  send(method, params = {}, sessionId) {
+    const id = this.nextId++;
+    const msg = { id, method, params, ...(sessionId ? { sessionId } : {}) };
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.out.write(JSON.stringify(msg) + "\0");
+    });
+  }
+}
+
+const results = [];
+function check(name, ok, detail = "") {
+  results.push({ name, ok: Boolean(ok), detail });
+  console.log(`${ok ? "  PASS" : "  FAIL"}  ${name}${detail && !ok ? `\n        ${detail}` : ""}`);
+}
+
+async function main() {
+  if (!fs.existsSync(path.join(distDir, "manifest.json"))) {
+    console.error("extension/dist missing — run `npm run build` first.");
+    process.exit(2);
+  }
+  const chromePath = findChrome();
+  if (!chromePath) {
+    console.error("Chrome not found. Set CHROME_PATH.");
+    process.exit(2);
+  }
+
+  const frameSrv = await serve("localhost", { "/frame.html": () => ["text/html", framePage] });
+  const tmpFile = path.join(os.tmpdir(), `browsme-e2e-${process.pid}.txt`);
+  fs.writeFileSync(tmpFile, "hello from e2e");
+  const mainSrv = await serve("127.0.0.1", {
+    "/": () => ["text/html", mainPage(frameSrv.origin)],
+    "/popup.html": () => ["text/html", popupPage],
+    "/download.txt": () => ["text/plain", "download-body", { "Content-Disposition": 'attachment; filename="e2e.txt"' }]
+  });
+
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "browsme-e2e-profile-"));
+  const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), "browsme-e2e-dl-"));
+  const args = [
+    `--user-data-dir=${profile}`,
+    "--remote-debugging-pipe",
+    "--enable-unsafe-extension-debugging",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-features=Translate,DownloadBubble",
+    "--force-device-scale-factor=2",
+    "--window-size=1280,900",
+    ...(process.env.HEADFUL ? [] : ["--headless=new"]),
+    // CI runners (Ubuntu 24.04 AppArmor) block Chrome's user-namespace sandbox.
+    ...(process.env.CI ? ["--no-sandbox", "--disable-dev-shm-usage"] : []),
+    "about:blank"
+  ];
+  console.log(`Chrome: ${chromePath}`);
+  const proc = spawn(chromePath, args, { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+  let stderr = "";
+  proc.stderr.on("data", (d) => (stderr += d.toString()));
+  const cdp = new PipeCdp(proc);
+
+  const cleanup = () => {
+    try {
+      proc.kill("SIGKILL");
+    } catch {}
+    mainSrv.server.close();
+    frameSrv.server.close();
+    for (const p of [profile, downloadDir, tmpFile]) {
+      try {
+        fs.rmSync(p, { recursive: true, force: true });
+      } catch {}
+    }
+  };
+
+  try {
+    const version = await cdp.send("Browser.getVersion");
+    console.log(`Browser: ${version.product}`);
+    await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloadDir });
+
+    // A tab opened BEFORE the extension exists has no content scripts: the
+    // indicator must be injected on demand.
+    const preTab = await cdp.send("Target.createTarget", { url: `${mainSrv.origin}/?pre=1` });
+    await new Promise((r) => setTimeout(r, 800));
+
+    const { id: extId } = await cdp.send("Extensions.loadUnpacked", { path: distDir });
+    console.log(`Extension loaded: ${extId}`);
+    await new Promise((r) => setTimeout(r, 1500));
+
+    const { targetId } = await cdp.send("Target.createTarget", { url: `chrome-extension://${extId}/options.html` });
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+    await new Promise((r) => setTimeout(r, 800));
+
+    const evalExt = async (expression) => {
+      const res = await cdp.send(
+        "Runtime.evaluate",
+        { expression, awaitPromise: true, returnByValue: true },
+        sessionId
+      );
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+      return res.result.value;
+    };
+    const tool = (name, toolArgs = {}) =>
+      evalExt(
+        `chrome.runtime.sendMessage({ type: "EXECUTE_TOOL", tool: ${JSON.stringify(name)}, args: ${JSON.stringify(toolArgs)}, source: "native" })`
+      );
+    const js = async (tabId, code, frameId) => {
+      const r = await tool("javascript_tool", { tabId, text: code, ...(frameId ? { frameId } : {}) });
+      if (!r.success) throw new Error(`javascript_tool failed: ${r.error}`);
+      return r.data?.value;
+    };
+    const rectCenter = async (tabId, sel) =>
+      js(tabId, `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
+
+    console.log("\nRunning checks:");
+
+    // --- tabs & navigation ---
+    const created = await tool("tabs_create", { url: `${mainSrv.origin}/` });
+    check("tabs_create opens fixture tab", created.success, created.error);
+    const tabId = created.data.id;
+    const ready = await tool("wait_for", { tabId, selector: "#go", timeoutMs: 10000 });
+    check("wait_for selector", ready.success, ready.error);
+    const nav = await tool("navigate", { tabId, url: `${mainSrv.origin}/?step=nav` });
+    const navTitle = await js(tabId, "document.readyState + '|' + location.search");
+    check("navigate waits for the new document", nav.success && navTitle === "complete|?step=nav", `${nav.error ?? ""} ${navTitle}`);
+
+    // --- indicators ---
+    await tool("computer", { tabId, action: "hover", selector: "#go" });
+    const hasIndicator = await js(tabId, "!!document.getElementById('browsme-indicator-host')");
+    check("page overlay is injected while the agent works", hasIndicator);
+    const preTabs = await tool("tabs_context", {});
+    const pre = preTabs.data.tabs.find((t) => t.url.includes("pre=1"));
+    if (pre) {
+      await tool("computer", { tabId: pre.id, action: "hover", coordinate: [50, 50] });
+      const injected = await js(pre.id, "!!document.getElementById('browsme-indicator-host')");
+      check("overlay injected on demand into a tab opened before install", injected);
+    } else {
+      check("overlay injected on demand into a tab opened before install", false, "pre-install tab not found");
+    }
+    void preTab;
+
+    // --- reading ---
+    const tree = await tool("read_page", { tabId, filter: "interactive" });
+    check("read_page lists interactive refs", tree.success && /button "Go" \[ref_\d+\]/.test(tree.output), tree.output?.slice(0, 200));
+    const text = await tool("get_page_text", { tabId });
+    check("get_page_text keeps line breaks", text.success && /Para one\s*\n+\s*Para two/.test(text.output), JSON.stringify(text.output?.slice(0, 120)));
+    const ax = await tool("read_page", { tabId, source: "accessibility", filter: "interactive" });
+    const axRef = ax.output?.match(/button "Go" \[(ax_\d+)\]/)?.[1];
+    check("read_page source=accessibility returns ax refs", Boolean(axRef), ax.output?.slice(0, 300));
+
+    // --- clicking ---
+    const found = await tool("find", { tabId, query: "kapıyı aç" });
+    const trRef = found.data?.matches?.[0]?.ref;
+    check("find matches Turkish label", found.success && found.data?.matches?.[0]?.name === "Kapıyı Aç", found.output);
+    if (trRef) await tool("computer", { tabId, action: "left_click", ref: trRef });
+    check("click by ref", (await js(tabId, "window.__trClicks")) === 1);
+    await tool("computer", { tabId, action: "left_click", selector: "#go" });
+    check("click by CSS selector", (await js(tabId, "window.__clicks")) === 1);
+    if (axRef) await tool("computer", { tabId, action: "left_click", ref: axRef });
+    check("click by accessibility ref (ax_N)", (await js(tabId, "window.__clicks")) === 2);
+
+    // --- forms ---
+    const nameRef = tree.output?.match(/textbox "Your name" \[(ref_\d+)\]/)?.[1] ?? tree.output?.match(/textbox "Name" \[(ref_\d+)\]/)?.[1];
+    const agreeRef = tree.output?.match(/checkbox "I agree" \[(ref_\d+)\]/)?.[1];
+    const roleRef = tree.output?.match(/combobox "[^"]*" \[(ref_\d+)\]/)?.[1];
+    const editorRef = tree.output?.match(/textbox "Notes editor" \[(ref_\d+)\]/)?.[1];
+    if (nameRef) await tool("form_input", { tabId, ref: nameRef, value: "Ada" });
+    if (agreeRef) await tool("form_input", { tabId, ref: agreeRef, value: true });
+    if (roleRef) await tool("form_input", { tabId, ref: roleRef, value: "Admin" });
+    if (editorRef) await tool("form_input", { tabId, ref: editorRef, value: "rich text ok" });
+    const formState = await js(
+      tabId,
+      "JSON.stringify([document.getElementById('name').value, document.getElementById('agree').checked, window.__agreeChanges, document.getElementById('role').value, document.getElementById('editor').innerText.trim()])"
+    );
+    check("form_input text/checkbox/select/contenteditable", formState === JSON.stringify(["Ada", true, 1, "admin", "rich text ok"]), formState);
+
+    // --- screenshots ---
+    const shot = await tool("computer", { tabId, action: "screenshot" });
+    check(
+      "screenshot normalised to CSS pixels on DPR 2",
+      shot.success && shot.data.width === shot.data.viewportWidth && shot.data.scale === 1,
+      JSON.stringify(shot.data)
+    );
+    const marked = await tool("computer", { tabId, action: "screenshot", annotate: true });
+    check("set-of-marks screenshot lists refs", marked.success && /\[1\] ref_\d+ /.test(marked.output), marked.output?.slice(0, 200));
+
+    // --- HTML5 drag and drop ---
+    const from = await rectCenter(tabId, "#card");
+    const to = await rectCenter(tabId, "#bin");
+    const drag = await tool("computer", { tabId, action: "left_click_drag", start_coordinate: from, coordinate: to });
+    const binText = await js(tabId, "document.getElementById('bin').textContent");
+    check("HTML5 drag-and-drop completes", drag.success && binText === "dropped:card", `${drag.output} | ${binText}`);
+
+    // --- popups / window.open ---
+    const openClick = await tool("computer", { tabId, action: "left_click", selector: "#open" });
+    const openOk = await js(tabId, "window.__openOk");
+    check("window.open returns a real window during agent clicks", openOk === true, String(openOk));
+    check("window.open popup reported as opened tab", (openClick.data?.openedTabs ?? []).some((t) => t.url.includes("via=open")), JSON.stringify(openClick.data?.openedTabs));
+    const linkClick = await tool("computer", { tabId, action: "left_click", selector: "#blank" });
+    check("target=_blank opens a background tab", (linkClick.data?.openedTabs ?? []).some((t) => t.url.includes("via=link")), JSON.stringify(linkClick.data));
+
+    // --- file chooser + upload ---
+    const pick = await tool("computer", { tabId, action: "left_click", selector: "#pick" });
+    check("native file picker suppressed and reported", pick.success && pick.data?.fileChooserBlocked === true, pick.output);
+    const up = await tool("file_upload", { tabId, selector: "#file", paths: [tmpFile] });
+    const fileName = await js(tabId, "document.getElementById('file').files[0]?.name");
+    check("file_upload attaches a local file", up.success && fileName === path.basename(tmpFile), `${up.error ?? ""} ${fileName}`);
+
+    // --- cross-origin iframe (OOPIF) ---
+    const frames = await tool("list_frames", { tabId });
+    const frame = frames.data.frames.find((f) => f.url.includes("frame.html"));
+    check("list_frames sees the cross-origin iframe", Boolean(frame));
+    if (frame) {
+      const title = await tool("javascript_tool", { tabId, frameId: frame.frameId, text: "document.title" });
+      check("javascript_tool in CSP-protected OOPIF via CDP context", title.success && title.output === "inner-frame" && title.data?.method === "cdp_context", JSON.stringify(title));
+      const inner = await tool("find", { tabId, query: "Inner Button", allFrames: true });
+      const m = inner.data?.matches?.find((x) => x.frameId === frame.frameId);
+      if (m) await tool("computer", { tabId, action: "left_click", ref: m.ref, frameId: frame.frameId });
+      const innerClicks = await js(tabId, "window.__innerClicks", frame.frameId);
+      check("click inside cross-origin iframe lands on the element", innerClicks === 1, `match=${JSON.stringify(m)} clicks=${innerClicks}`);
+      await js(tabId, "console.error('oopif-console-ok'), 1", frame.frameId);
+      await new Promise((r) => setTimeout(r, 300));
+      const con = await tool("read_console_messages", { tabId, pattern: "oopif-console-ok" });
+      check("console messages captured from OOPIF", con.success && con.output.includes("oopif-console-ok"), con.output);
+    }
+
+    // --- table ---
+    const table = await tool("extract_table", { tabId, selector: "#t" });
+    check("extract_table", table.success && table.data.rows[0]?.Tool === "e2e", table.output);
+
+    // --- downloads ---
+    const dl = await tool("downloads_manage", { action: "download", url: `${mainSrv.origin}/download.txt` });
+    const dlWait = await tool("downloads_manage", { action: "wait", downloadId: dl.data?.downloadId, timeoutMs: 15000 });
+    check("downloads_manage wait reports completion", dl.success && dlWait.success, `${dl.error ?? ""} ${dlWait.error ?? dlWait.output}`);
+
+    // --- clipboard ---
+    const cw = await tool("clipboard", { action: "write", text: "browsme-clip-e2e" });
+    const cr = await tool("clipboard", { action: "read" });
+    check("clipboard write/read round-trip", cw.success && cr.success && cr.output === "browsme-clip-e2e", `${cw.error ?? ""} ${cr.error ?? cr.output}`);
+
+    // --- workflow recorder records trusted agent input ---
+    await evalExt(`chrome.runtime.sendMessage({ type: "WORKFLOW_START", tabId: ${tabId} })`);
+    await new Promise((r) => setTimeout(r, 300));
+    await tool("computer", { tabId, action: "left_click", selector: "#go" });
+    await tool("computer", { tabId, action: "scroll", scroll_direction: "down", scroll_amount: 5, coordinate: [400, 400] });
+    await new Promise((r) => setTimeout(r, 800));
+    const wf = await evalExt(`chrome.runtime.sendMessage({ type: "WORKFLOW_STOP" })`);
+    const kinds = (wf?.events ?? []).map((e) => e.kind);
+    check("workflow recorder captures click (with selector) and scroll", kinds.includes("click") && kinds.includes("scroll") && wf.events.some((e) => e.selector === "#go"), JSON.stringify(kinds));
+
+    // --- activity badge, Stop, pause ---
+    const hanging = tool("javascript_tool", { tabId, text: "new Promise(() => {})" });
+    await new Promise((r) => setTimeout(r, 400));
+    const badge = await evalExt("chrome.action.getBadgeText({})");
+    const state = await evalExt(`chrome.runtime.sendMessage({ type: "GET_STATE" })`);
+    check("toolbar badge shows RUN while the agent works", badge === "RUN", badge);
+    check("Side Panel state lists the running tool", state.activeTools?.some((a) => a.tool === "javascript_tool"), JSON.stringify(state.activeTools));
+    const t0 = Date.now();
+    await evalExt(`chrome.runtime.sendMessage({ type: "STOP_AGENT" })`);
+    const stopped = await hanging;
+    check("Stop aborts a hanging tool immediately", stopped.errorCode === "aborted" && Date.now() - t0 < 3000, JSON.stringify(stopped));
+
+    await evalExt(`chrome.runtime.sendMessage({ type: "PAUSE_AGENT" })`);
+    const pausedBadge = await evalExt("chrome.action.getBadgeText({})");
+    const held = tool("tabs_context", {});
+    let heldDone = false;
+    held.then(() => (heldDone = true));
+    await new Promise((r) => setTimeout(r, 600));
+    const wasHeld = !heldDone;
+    await evalExt(`chrome.runtime.sendMessage({ type: "RESUME_AGENT" })`);
+    const heldRes = await held;
+    check("Take over pauses agent calls until resumed", pausedBadge === "II" && wasHeld && heldRes.success, `badge=${pausedBadge} held=${wasHeld}`);
+
+    // --- logs survive a service-worker restart ---
+    const before = (await evalExt(`chrome.runtime.sendMessage({ type: "GET_STATE" })`)).executionLogs.length;
+    const targets = await cdp.send("Target.getTargets");
+    const sw = targets.targetInfos.find((t) => t.type === "service_worker" && t.url.includes(extId));
+    if (sw) {
+      await cdp.send("Target.closeTarget", { targetId: sw.targetId }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    const after = (await evalExt(`chrome.runtime.sendMessage({ type: "GET_STATE" })`)).executionLogs.length;
+    check("execution log survives service-worker restart", Boolean(sw) && after >= Math.min(before, 200) && after > 0, `before=${before} after=${after} sw=${Boolean(sw)}`);
+
+    await tool("tabs_close", { closeAgentTabs: true });
+  } catch (err) {
+    check("e2e run completed without crashing", false, err?.stack || String(err));
+    if (stderr) console.error(stderr.split("\n").slice(-15).join("\n"));
+  } finally {
+    cleanup();
+  }
+
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+  process.exit(failed.length ? 1 : 0);
+}
+
+main();

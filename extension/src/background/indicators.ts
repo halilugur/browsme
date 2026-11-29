@@ -129,6 +129,12 @@ export class IndicatorManager {
     }
   }
 
+  async setPaused(paused: boolean): Promise<void> {
+    await Promise.allSettled(
+      Array.from(this.activeTabs).map((id) => this.sendToTab(id, { type: "SET_AGENT_PAUSED", paused }))
+    );
+  }
+
   async hide(tabId: number): Promise<void> {
     this.activeTabs.delete(tabId);
     this.lastBannerByTab.delete(tabId);

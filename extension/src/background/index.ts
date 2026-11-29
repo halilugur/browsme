@@ -53,6 +53,7 @@ async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
     workflowStatus: workflowRecorder.getStatus(),
     agentRunning: registry.isRunning(),
     activeTools: registry.getActivity().running,
+    agentPaused: registry.isPaused(),
     lastActivityAt: registry.getActivity().lastActivityAt,
     grantedDomains: permissions.getGrantedDomains()
   };
@@ -85,6 +86,7 @@ async function ensureKeepaliveAlarm(): Promise<void> {
 
 async function bootstrap(): Promise<void> {
   cdp.initializeListeners();
+  await registry.restoreLogs();
   const settings = await permissions.load();
   cdp.setAutoDetachSeconds(settings.indicators.autoDetachDebuggerSec ?? 60);
   await shortcuts.load();
@@ -129,6 +131,36 @@ chrome.commands?.onCommand?.addListener(async (command) => {
       await chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
     }
   }
+});
+
+// Approval notifications: buttons resolve directly, clicking opens the review UI.
+chrome.notifications?.onButtonClicked?.addListener((notificationId, buttonIndex) => {
+  if (!notificationId.startsWith("perm_")) return;
+  void permissions.resolveRequest(notificationId, buttonIndex === 0 ? "allow_once" : "deny");
+});
+
+chrome.notifications?.onClicked?.addListener((notificationId) => {
+  if (!notificationId.startsWith("perm_")) return;
+  void (async () => {
+    try {
+      const win = await chrome.windows.getLastFocused();
+      if (win?.id !== undefined) {
+        await chrome.sidePanel.open({ windowId: win.id });
+        return;
+      }
+    } catch {
+      // sidePanel.open may require a user gesture; fall back to a popup window
+    }
+    await chrome.windows
+      .create({
+        url: chrome.runtime.getURL("sidepanel.html#activity"),
+        type: "popup",
+        width: 420,
+        height: 720,
+        focused: true
+      })
+      .catch(() => {});
+  })();
 });
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
@@ -207,6 +239,18 @@ chrome.runtime.onMessage.addListener((rawMsg, sender, sendResponse) => {
         return {
           ok: await permissions.resolveRequest(msg.requestId, msg.decision)
         };
+
+      case "CLEAR_LOGS":
+        registry.clearLogs();
+        return { ok: true };
+
+      case "PAUSE_AGENT":
+        registry.setPaused(true);
+        return { ok: true, paused: true };
+
+      case "RESUME_AGENT":
+        registry.setPaused(false);
+        return { ok: true, paused: false };
 
       case "STOP_AGENT":
         registry.stopAll();
@@ -327,7 +371,8 @@ chrome.runtime.onMessage.addListener((rawMsg, sender, sendResponse) => {
   if (
     msg.type === "OFFSCREEN_PLAY_SOUND" ||
     msg.type === "GENERATE_GIF" ||
-    msg.type === "REVOKE_BLOB_URL"
+    msg.type === "REVOKE_BLOB_URL" ||
+    msg.type === "OFFSCREEN_CLIPBOARD"
   ) {
     return false;
   }

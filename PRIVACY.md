@@ -1,6 +1,6 @@
 # Browsme Privacy Policy
 
-**Last Updated:** 2026-11-28
+**Last Updated:** 2026-11-29
 
 Browsme is a local-first Chrome extension built for browser inspection, workflow automation, and local developer tooling. Protecting your privacy is foundational to its design.
 
@@ -13,7 +13,10 @@ Browsme is a local-first Chrome extension built for browser inspection, workflow
 
 All data accessed or created by Browsme remains **exclusively on your local computer**:
 
-- **Chrome Local Storage (`chrome.storage.local`):** Stores your extension preferences, URL allow/block patterns, trusted domains, saved workflows/shortcuts, and execution logs locally in your browser profile.
+- **Chrome Local Storage (`chrome.storage.local`):** Stores your extension preferences (including the optional local API token), URL allow/block patterns, trusted domains, and saved workflows/shortcuts locally in your browser profile.
+- **Chrome Session Storage (`chrome.storage.session`):** Keeps the execution log in memory only, so it survives extension service-worker restarts; it is erased when the browser quits and is never synced. You can export or clear it in the Side Panel.
+- **Clipboard:** The clipboard is read or written only when the `clipboard` tool is explicitly invoked; its contents are returned to the caller and never stored or transmitted elsewhere.
+- **Settings export** never includes the API token.
 - **Loopback / Localhost (`127.0.0.1`) & Native Messaging (`stdio`):** External CLI, MCP, or script integrations only communicate over Chrome Native Messaging (`com.browsme.host`) or a user-configured local WebSocket endpoint (`ws://127.0.0.1:9229/browsme`). Browsme never makes outbound connections to remote servers.
 - **Sensitive Input & Log Redaction:** Password/OTP inputs are masked in accessibility tree snapshots and workflow recordings (`{{password}}`), and common secret parameters (`token`, `code`, `authorization`, `api_key`) are redacted from network request diagnostics.
 

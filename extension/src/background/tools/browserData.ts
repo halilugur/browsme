@@ -167,9 +167,77 @@ export async function handleStorageManage(
   };
 }
 
-export async function handleDownloadsManage(
-  args: Record<string, unknown>
+async function waitForDownload(
+  args: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<ToolResult> {
+  const timeoutMs = Math.max(500, Math.min(600_000, Number(args.timeoutMs ?? 60_000)));
+  let id = typeof args.downloadId === "number" ? args.downloadId : undefined;
+  if (id === undefined) {
+    const [latest] = await chrome.downloads.search({ limit: 1, orderBy: ["-startTime"] });
+    if (!latest) {
+      return { success: false, error: "No downloads found to wait for.", errorCode: "element_not_found" };
+    }
+    id = latest.id;
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    if (signal?.aborted) return { success: false, error: "Wait aborted by user.", errorCode: "aborted" };
+    const [item] = await chrome.downloads.search({ id });
+    if (!item) return { success: false, error: `Download ${id} not found.`, errorCode: "element_not_found" };
+    const summary = {
+      id: item.id,
+      filename: item.filename,
+      url: item.url,
+      state: item.state,
+      bytesReceived: item.bytesReceived,
+      totalBytes: item.totalBytes,
+      error: item.error
+    };
+    if (item.state === "complete") {
+      return { success: true, output: `Download ${id} complete: ${item.filename}`, data: summary };
+    }
+    if (item.state === "interrupted") {
+      return {
+        success: false,
+        error: `Download ${id} interrupted (${item.error ?? "unknown"}).`,
+        errorCode: "tool_execution_failed",
+        data: summary
+      };
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return {
+    success: false,
+    error: `Download ${id} did not finish within ${timeoutMs}ms.`,
+    errorCode: "tool_execution_failed"
+  };
+}
+
+export async function handleClipboard(
+  args: Record<string, unknown>,
+  ctx: ToolContext
+): Promise<ToolResult> {
+  const action = String(args.action || "");
+  if (action === "write") {
+    if (typeof args.text !== "string") {
+      return { success: false, error: "'text' is required for write.", errorCode: "invalid_arguments" };
+    }
+    await ctx.offscreen.clipboard("write", args.text);
+    return { success: true, output: `Copied ${args.text.length} character(s) to the clipboard.` };
+  }
+  if (action === "read") {
+    const text = await ctx.offscreen.clipboard("read");
+    return { success: true, output: text, data: { text, length: text.length } };
+  }
+  return { success: false, error: `Unknown clipboard action '${action}'.`, errorCode: "invalid_arguments" };
+}
+
+export async function handleDownloadsManage(
+  args: Record<string, unknown>,
+  ctx?: ToolContext
+): Promise<ToolResult> {
+  const signal = ctx?.signal;
   const action = String(args.action || "list");
 
   if (action === "list") {
@@ -218,6 +286,10 @@ export async function handleDownloadsManage(
       output: `Started download (id: ${id}).`,
       data: { downloadId: id }
     };
+  }
+
+  if (action === "wait") {
+    return waitForDownload(args, signal);
   }
 
   const downloadId = Number(args.downloadId);

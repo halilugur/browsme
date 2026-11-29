@@ -48,4 +48,17 @@ describe("Workflow recorder step compiler", () => {
     expect(String(steps[2]?.args.text)).toContain("el.click()");
     expect(String(steps[2]?.args.text)).not.toContain("el.value = true");
   });
+
+  it("compiles clicks to selector+coordinate, scroll gestures and file uploads", () => {
+    const steps = compileRecordedEventsToSteps([
+      { id: "1", kind: "click", timestamp: 1, selector: "#buy", coordinate: [5, 6] },
+      { id: "2", kind: "scroll", timestamp: 2, scrollPosition: [0, 300] },
+      { id: "3", kind: "scroll", timestamp: 3, scrollPosition: [0, 720] },
+      { id: "4", kind: "upload", timestamp: 4, selector: "#avatar", fileCount: 1 }
+    ]);
+    expect(steps).toHaveLength(3);
+    expect(steps[0]).toMatchObject({ tool: "computer", args: { action: "left_click", selector: "#buy", coordinate: [5, 6] } });
+    expect(steps[1]).toMatchObject({ tool: "computer", args: { action: "scroll", scroll_direction: "down", scroll_amount: 6 } });
+    expect(steps[2]).toMatchObject({ tool: "file_upload", args: { selector: "#avatar", paths: ["{{file_path}}"] } });
+  });
 });

@@ -10,6 +10,7 @@ export function compileRecordedEventsToSteps(
   events: RecordedWorkflowEvent[]
 ): ShortcutStep[] {
   const merged: RecordedWorkflowEvent[] = [];
+  let lastScroll: [number, number] = [0, 0];
 
   for (const ev of events) {
     const prev = merged[merged.length - 1];
@@ -27,6 +28,18 @@ export function compileRecordedEventsToSteps(
     if (ev.kind === "navigate" && prev?.kind === "navigate" && prev.url === ev.url) {
       continue;
     }
+    if (ev.kind === "scroll" && prev?.kind === "scroll") {
+      // Keep only the final position of a continuous scroll gesture.
+      merged[merged.length - 1] = { ...ev, scrollFrom: prev.scrollFrom ?? lastScroll };
+      lastScroll = ev.scrollPosition ?? lastScroll;
+      continue;
+    }
+    if (ev.kind === "scroll") {
+      merged.push({ ...ev, scrollFrom: lastScroll });
+      lastScroll = ev.scrollPosition ?? lastScroll;
+      continue;
+    }
+    if (ev.kind === "navigate") lastScroll = [0, 0];
     merged.push(ev);
   }
 
@@ -81,6 +94,37 @@ export function compileRecordedEventsToSteps(
       };
     }
 
+    if (ev.kind === "scroll") {
+      const from = ev.scrollFrom ?? [0, 0];
+      const to = ev.scrollPosition ?? from;
+      const dy = to[1] - from[1];
+      const dx = to[0] - from[0];
+      const vertical = Math.abs(dy) >= Math.abs(dx);
+      const delta = vertical ? dy : dx;
+      return {
+        id,
+        tool: "computer",
+        args: {
+          action: "scroll",
+          scroll_direction: vertical ? (delta >= 0 ? "down" : "up") : delta >= 0 ? "right" : "left",
+          scroll_amount: Math.max(1, Math.min(10, Math.round(Math.abs(delta) / 120) || 1))
+        }
+      };
+    }
+
+    if (ev.kind === "upload") {
+      // File contents are never recorded; the path is a variable supplied at run time
+      // (shortcuts_execute { variables: { file_path: "/abs/path" } }).
+      return {
+        id,
+        tool: "file_upload",
+        args: {
+          ...(ev.selector ? { selector: ev.selector } : ev.ref ? { ref: ev.ref } : {}),
+          paths: ["{{file_path}}"]
+        }
+      };
+    }
+
     if (ev.kind === "key") {
       return {
         id,
@@ -92,8 +136,19 @@ export function compileRecordedEventsToSteps(
       };
     }
 
-    // click: replay by coordinate (refs are stale after reload); fall back to ref
-    // only when no coordinate was captured.
+    // click: replay by durable selector with the recorded coordinate as fallback
+    // (refs are stale after reload); use the ref only when nothing else exists.
+    if (ev.selector) {
+      return {
+        id,
+        tool: "computer",
+        args: {
+          action: "left_click",
+          selector: ev.selector,
+          ...(ev.coordinate ? { coordinate: ev.coordinate } : {})
+        }
+      };
+    }
     if (!ev.coordinate && ev.ref) {
       return {
         id,

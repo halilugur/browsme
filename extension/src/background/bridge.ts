@@ -68,14 +68,16 @@ export class BridgeManager {
     this.onStatusChange?.();
   }
 
-  private buildHello(): BridgeOutgoingMessage {
+  private buildHello(includeApiToken = false): BridgeOutgoingMessage {
     const version = chrome.runtime.getManifest?.()?.version || "1.0.0";
+    const apiToken = this.currentSettings?.bridge.authToken?.trim() ?? "";
     return {
       type: "hello",
       protocolVersion: "1.0",
       client: "browsme-extension",
       extensionId: chrome.runtime?.id,
       extensionVersion: version,
+      ...(includeApiToken ? { apiToken } : {}),
       tools: TOOL_DEFINITIONS.map((t) => ({
         name: t.name,
         category: t.category,
@@ -94,6 +96,14 @@ export class BridgeManager {
     this.currentSettings = settings;
     this.status.websocket.url = settings.bridge.wsUrl;
     this.status.native.hostName = settings.bridge.nativeHostName;
+
+    if (this.nativePort && prevToken !== settings.bridge.authToken) {
+      try {
+        this.nativePort.postMessage(this.buildHello(true));
+      } catch {
+        // Port will reconnect and resend hello
+      }
+    }
 
     if (mode === "native") {
       if (this.ws || this.reconnectTimer) {
@@ -523,7 +533,7 @@ export class BridgeManager {
         this.status.native.lastError = pingRes.httpError;
         this.startNativeHeartbeat();
         try {
-          this.nativePort?.postMessage(this.buildHello());
+          this.nativePort?.postMessage(this.buildHello(true));
         } catch {
           // Ignore
         }

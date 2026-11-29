@@ -12,6 +12,7 @@ import {
   type BridgeToolResponse,
   type ToolResult
 } from "@browsme/shared";
+import { handleMcpMessage, type McpRequest } from "./mcpCore.js";
 import { acceptWebSocketUpgrade } from "./wsServer.js";
 
 export interface BridgeServerOptions {
@@ -80,14 +81,18 @@ export class BrowsmeBridgeServer {
   private isListening = false;
   private readonly host: string;
   private readonly port: number;
-  private readonly authToken: string;
+  /** Token fixed by BROWSME_TOKEN; when set it always wins. */
+  private readonly envAuthToken: string;
+  /** Effective token: env token, or the one the extension sent in `hello` over native stdio. */
+  private authToken: string;
   private readonly wsPath: string;
   private readonly enableWebSocket: boolean;
 
   constructor(options: BridgeServerOptions = {}) {
     this.host = options.host ?? "127.0.0.1";
     this.port = options.port ?? 9229;
-    this.authToken = options.authToken ?? "";
+    this.envAuthToken = options.authToken ?? "";
+    this.authToken = this.envAuthToken;
     this.wsPath = options.wsPath ?? "/browsme";
     this.enableWebSocket = options.enableWebSocket ?? true;
 
@@ -153,6 +158,7 @@ export class BrowsmeBridgeServer {
         : null,
       transport: this.activeTransport?.kind ?? null,
       connected: this.isConnected,
+      authRequired: Boolean(this.authToken),
       connectedAt: this.connectedAt,
       extensionId: this.helloInfo?.extensionId ?? null,
       extensionVersion: this.helloInfo?.extensionVersion ?? null,
@@ -353,6 +359,12 @@ export class BrowsmeBridgeServer {
 
     if (msg.type === "hello") {
       this.helloInfo = msg as unknown as BridgeHelloMessage;
+      // Native Messaging hosts are spawned by Chrome without custom environment,
+      // so the extension delivers the API token over the trusted stdio channel.
+      if (!this.envAuthToken && this.activeTransport?.kind === "native") {
+        const t = (msg as { apiToken?: unknown }).apiToken;
+        this.authToken = typeof t === "string" ? t.trim() : "";
+      }
       return;
     }
 
@@ -478,6 +490,45 @@ export class BrowsmeBridgeServer {
     }
   }
 
+  /**
+   * MCP Streamable HTTP endpoint (JSON responses, no server-initiated stream):
+   * point MCP clients at http://127.0.0.1:9229/mcp instead of spawning stdio.
+   */
+  private async handleMcpHttp(
+    req: IncomingMessage,
+    json: (status: number, body: unknown, headers?: Record<string, string>) => void
+  ): Promise<void> {
+    if (req.method !== "POST") {
+      json(405, { jsonrpc: "2.0", id: null, error: { code: -32000, message: "Use POST for MCP requests." } });
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const ch of req) chunks.push(Buffer.isBuffer(ch) ? ch : Buffer.from(ch));
+    let payload: unknown;
+    try {
+      payload = JSON.parse(Buffer.concat(chunks).toString("utf8") || "null");
+    } catch {
+      json(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+      return;
+    }
+    const backend = {
+      listTools: async () => this.getTools(),
+      callTool: (name: string, args: Record<string, unknown>) => this.callTool(name, args)
+    };
+    const messages = Array.isArray(payload) ? payload : [payload];
+    const responses = [];
+    for (const m of messages) {
+      if (!m || typeof m !== "object") continue;
+      const r = await handleMcpMessage(m as McpRequest, backend);
+      if (r) responses.push(r);
+    }
+    if (responses.length === 0) {
+      json(202, {});
+      return;
+    }
+    json(200, Array.isArray(payload) ? responses : responses[0]);
+  }
+
   private defaultTimeoutFor(tool: string, args: Record<string, unknown>): number {
     if (tool === "file_upload" || tool === "upload_image") return 120_000;
     if (tool === "browser_batch" || tool === "shortcuts_execute") return 300_000;
@@ -490,6 +541,10 @@ export class BrowsmeBridgeServer {
       return Math.min(30, Math.max(0, d)) * 1000 + 10_000;
     }
     if (tool === "gif_creator") return 120_000;
+    if (tool === "downloads_manage" && args.action === "wait") {
+      const t = typeof args.timeoutMs === "number" ? args.timeoutMs : 60_000;
+      return Math.min(600_000, Math.max(500, t)) + 10_000;
+    }
     return 30_000;
   }
 
@@ -498,13 +553,18 @@ export class BrowsmeBridgeServer {
     url: URL,
     json: (status: number, body: unknown) => void
   ): Promise<void> {
-    if (this.authToken && url.pathname.startsWith("/api/")) {
+    if (this.authToken && (url.pathname.startsWith("/api/") || url.pathname === "/mcp")) {
       const authHeader = req.headers.authorization;
       const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : "";
       if (bearer !== this.authToken) {
         json(401, { ok: false, error: "Unauthorized" });
         return;
       }
+    }
+
+    if (url.pathname === "/mcp") {
+      await this.handleMcpHttp(req, json);
+      return;
     }
 
     if (req.method === "GET" && url.pathname === "/health") {

@@ -26,6 +26,8 @@ curl -s http://127.0.0.1:9229/api/status
 ```
 
 Expect `"connected": true` and `"transport": "native"` (or `"websocket"`). If
+`"authRequired": true`, send `Authorization: Bearer $BROWSME_TOKEN` on every call
+(the user sets the token in Browsme Options → Bridge & MCP). If
 unreachable or `"connected": false`, ask the user to reload Browsme in
 `chrome://extensions` or click **Native** in the Browsme Side Panel.
 
@@ -38,6 +40,8 @@ Every tool accepts JSON arguments over the local HTTP API or via the `browsme` C
 curl -s -X POST http://127.0.0.1:9229/api/tool \
   -H "Content-Type: application/json" \
   -d '{"tool":"read_page","args":{"tabId":123,"filter":"interactive"}}'
+
+# MCP over HTTP is also available at http://127.0.0.1:9229/mcp
 
 # Workspace CLI (inside a Browsme checkout)
 node bridge/dist/cli.js <toolName> '{"arg":"value"}'
@@ -62,19 +66,24 @@ node bridge/dist/cli.js <toolName> '{"arg":"value"}'
    - Click, type, press keys, scroll, wait, or screenshot with `computer`:
      - Click by ref: `{"tool":"computer","args":{"tabId":123,"action":"left_click","ref":"ref_8"}}`
      - Click by coordinate: `{"tool":"computer","args":{"tabId":123,"action":"left_click","coordinate":[520,340]}}`
+     - Click by CSS selector (durable across reloads): `{"tool":"computer","args":{"tabId":123,"action":"left_click","selector":"button[type=submit]"}}`
+     - Not sure where to click? Take a set-of-marks screenshot and click the listed ref: `{"tool":"computer","args":{"tabId":123,"action":"screenshot","annotate":true}}`
+     - Drag cards/files in HTML5 drag-and-drop UIs with `left_click_drag` (completed via CDP drag interception).
+     - For exact roles/names (ARIA-heavy apps), use `{"tool":"read_page","args":{"tabId":123,"source":"accessibility","filter":"interactive"}}`; its `ax_N` refs work in every tool that takes `ref`.
      - Wait: `{"tool":"computer","args":{"tabId":123,"action":"wait","duration":1.5}}`
      - Verify visually when needed: `{"tool":"computer","args":{"tabId":123,"action":"screenshot","scale":1}}`
 4. **Always close tabs you opened when finished**:
    - Call `tabs_close` (`{"tabId":123}` or `{"closeAgentTabs":true}`) as soon as your task completes so leftover automation tabs do not accumulate — **unless** the user explicitly asked to keep the page open to read, watch, or listen to it.
-5. **Stop gracefully when blocked**:
+5. **Respect the user taking over**: if a call returns `errorCode: "paused"`, the user pressed **Take over**; wait and retry later instead of working around it. If a click output says a file picker was suppressed, use `file_upload` on that input.
+6. **Stop gracefully when blocked**:
    - If a site requires sign-in, 2FA, payment confirmation, or a CAPTCHA/anti-bot gate, **never attempt to bypass it**. Pause and ask the user to complete that step in Chrome, then continue after they confirm.
 
-## 4. Available Tool Categories (37 Tools)
+## 4. Available Tool Categories (38 Tools)
 
-- **Interaction:** `computer` (`screenshot` also supports `fullPage: true` or element `ref`), `browser_batch`, `wait_for` (`selector`, `text`, `url`, `networkIdle`)
+- **Interaction:** `computer` (`screenshot` also supports `fullPage: true`, element `ref`/`selector`, and `annotate: true` set-of-marks), `browser_batch`, `wait_for` (`selector`, `text`, `url`, `networkIdle`), `clipboard` (`read`/`write`)
 - **DOM & JS:** `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`, `extract_table`
 - **Navigation & Tabs:** `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `emulate_device`, `list_frames` (always pass explicit `tabId`; agents never need `tabs_activate` for background work; use `form_input` for `<select>` rather than clicking it)
 - **Diagnostics:** `read_console_messages`, `read_network_requests`, `read_network_response`, `network_intercept`, `handle_dialog`
 - **Media & Files:** `gif_creator`, `file_upload`, `upload_image`, `page_pdf`
-- **Browser Data:** `cookies_manage`, `storage_manage`, `downloads_manage`, `history_search`, `bookmarks_manage`
+- **Browser Data:** `cookies_manage`, `storage_manage`, `downloads_manage` (`wait` blocks until a download finishes), `history_search`, `bookmarks_manage`
 - **Workflows & Scheduling:** `workflow_recorder`, `shortcuts_list`, `shortcuts_execute`, `shortcuts_save`, `shortcuts_delete`

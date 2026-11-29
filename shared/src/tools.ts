@@ -86,7 +86,12 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         },
         ref: {
           type: "string",
-          description: "Element reference ID from read_page/find (alternative to coordinate for clicks/hover, required for scroll_to)."
+          description: "Element reference ID from read_page/find (alternative to coordinate for clicks/hover; scroll_to needs ref or selector)."
+        },
+        selector: {
+          type: "string",
+          description:
+            "CSS selector (pierces open shadow roots) as a durable alternative to ref/coordinate for clicks, hover, scroll_to and element screenshots. If both selector and coordinate are given, coordinate is the fallback when the selector matches nothing."
         },
         frameId: {
           type: "number",
@@ -139,6 +144,11 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         fullPage: {
           type: "boolean",
           description: "Capture the entire scrollable page (for 'screenshot' action, default false)."
+        },
+        annotate: {
+          type: "boolean",
+          description:
+            "Set-of-marks: draw numbered boxes over visible interactive elements on the 'screenshot' and list each number with its element ref (click with ref, no coordinate guessing)."
         }
       },
       required: ["action"]
@@ -162,7 +172,13 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         },
         depth: { type: "number", minimum: 1, maximum: 50, description: "Maximum DOM tree depth (default 15)." },
         max_chars: { type: "number", minimum: 500, description: "Max output characters (default 50000)." },
-        ref_id: { type: "string", description: "Focus tree output on a specific element ref." }
+        ref_id: { type: "string", description: "Focus tree output on a specific element ref." },
+        source: {
+          type: "string",
+          enum: ["dom", "accessibility"],
+          description:
+            "'dom' (default): fast heuristic tree with ref_N refs. 'accessibility': Chrome's computed accessibility tree via CDP (exact roles/names, ARIA, labels) with ax_N refs usable in every tool that takes 'ref' (main frame)."
+        }
       },
       required: []
     }
@@ -629,12 +645,37 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        action: { type: "string", enum: ["list", "download", "cancel", "open", "show"], description: "Download operation." },
+        action: {
+          type: "string",
+          enum: ["list", "download", "cancel", "open", "show", "wait"],
+          description: "Download operation. 'wait' blocks until a download completes or fails (downloadId, or the most recent download)."
+        },
         url: { type: "string", description: "URL to download (for 'download')." },
         filename: { type: "string", description: "Relative target filename (for 'download')." },
         downloadId: { type: "number", description: "Download item ID (for cancel/open/show)." },
         query: { type: "string", description: "Search query for 'list'." },
-        limit: { type: "number", minimum: 1, maximum: 100, description: "Max items for 'list' (default 20)." }
+        limit: { type: "number", minimum: 1, maximum: 100, description: "Max items for 'list' (default 20)." },
+        timeoutMs: {
+          type: "number",
+          minimum: 500,
+          maximum: 600000,
+          description: "Max wait for 'wait' (default 60000)."
+        }
+      },
+      required: ["action"]
+    }
+  },
+  {
+    name: "clipboard",
+    category: "interaction",
+    riskLevel: "sensitive",
+    description:
+      "Read or write the system clipboard as plain text (e.g. to paste into apps that block synthetic typing, or to read what a 'Copy' button copied).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["read", "write"], description: "Clipboard operation." },
+        text: { type: "string", description: "Text to place on the clipboard (for 'write')." }
       },
       required: ["action"]
     }

@@ -28,6 +28,8 @@ export interface BridgeHelloMessage {
   client: "browsme-extension";
   extensionId?: string;
   extensionVersion: string;
+  /** Bearer token the local HTTP/CLI/MCP API must require (native transport only). */
+  apiToken?: string;
   tools: Array<Pick<ToolDefinition, "name" | "category" | "riskLevel" | "description" | "inputSchema">>;
 }
 
@@ -356,6 +358,8 @@ export interface ExtensionStateSnapshot {
   workflowStatus: WorkflowRecorderStatus;
   agentRunning: boolean;
   activeTools: AgentActivityEntry[];
+  /** User took over: new agent tool calls wait until resumed. */
+  agentPaused: boolean;
   lastActivityAt?: number;
   grantedDomains: string[];
 }
@@ -378,6 +382,9 @@ export type InternalMessage =
       decision: PermissionDecision;
     }
   | { type: "STOP_AGENT"; targetTabId?: number }
+  | { type: "CLEAR_LOGS" }
+  | { type: "PAUSE_AGENT" }
+  | { type: "RESUME_AGENT" }
   | { type: "GET_TABS" }
   | { type: "GET_CONSOLE"; tabId: number }
   | { type: "CLEAR_CONSOLE"; tabId: number }
@@ -409,6 +416,7 @@ export type InternalMessage =
       options?: GifRecordingOptions;
     }
   | { type: "REVOKE_BLOB_URL"; blobUrl: string }
+  | { type: "OFFSCREEN_CLIPBOARD"; op: "read" | "write"; text?: string }
   | { type: "OPEN_OPTIONS" }
   | { type: "OPEN_SIDEPANEL"; tabId?: number }
   | { type: "WORKFLOW_START"; tabId?: number }

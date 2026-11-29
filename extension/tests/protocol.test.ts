@@ -9,8 +9,8 @@ import {
 } from "@browsme/shared";
 
 describe("Bridge wire protocol and tool schemas", () => {
-  it("defines all 37 expected browser tools with valid schemas", () => {
-    expect(TOOL_DEFINITIONS.length).toBe(37);
+  it("defines all 38 expected browser tools with valid schemas", () => {
+    expect(TOOL_DEFINITIONS.length).toBe(38);
     const names = new Set(TOOL_DEFINITIONS.map((t) => t.name));
     for (const expected of [
       "computer",
@@ -49,7 +49,8 @@ describe("Bridge wire protocol and tool schemas", () => {
       "shortcuts_execute",
       "shortcuts_save",
       "shortcuts_delete",
-      "workflow_recorder"
+      "workflow_recorder",
+      "clipboard"
     ]) {
       expect(names.has(expected)).toBe(true);
     }

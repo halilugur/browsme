@@ -3,10 +3,47 @@ import type { BrowsmeSettings, FrameInfo, TabInfo, WindowInfo } from "@browsme/s
 export class TabManager {
   private managedGroupId: number | null = null;
   private agentCreatedTabIds = new Set<number>();
-  private agentCurrentTabId?: number;
+  /**
+   * "Current tab" per caller lane (native, websocket, shortcut, schedule) so two
+   * agents, or an agent and the Side Panel, never silently retarget each other.
+   * The Side Panel lane never records one: it always passes an explicit tab.
+   */
+  private agentCurrentTabByLane = new Map<string, number>();
 
-  setAgentCurrentTab(tabId: number): void {
-    this.agentCurrentTabId = tabId;
+  setAgentCurrentTab(tabId: number, lane = "agent"): void {
+    if (lane === "sidepanel") return;
+    this.agentCurrentTabByLane.set(lane, tabId);
+  }
+
+  getAgentCurrentTab(lane = "agent"): number | undefined {
+    return this.agentCurrentTabByLane.get(lane);
+  }
+
+  private forgetTab(tabId: number): void {
+    for (const [lane, id] of this.agentCurrentTabByLane) {
+      if (id === tabId) this.agentCurrentTabByLane.delete(lane);
+    }
+  }
+
+  /** A view of this manager whose tab-targeting calls are bound to one lane. */
+  forLane(lane: string): TabManager {
+    return new Proxy(this, {
+      get: (target, prop, receiver) => {
+        if (prop === "resolveTabId") {
+          return (id: number | undefined, settings: BrowsmeSettings) => target.resolveTabId(id, settings, lane);
+        }
+        if (prop === "setAgentCurrentTab") return (id: number) => target.setAgentCurrentTab(id, lane);
+        if (prop === "createTab") {
+          return (settings: BrowsmeSettings, options?: Parameters<TabManager["createTab"]>[1]) =>
+            target.createTab(settings, options, lane);
+        }
+        if (prop === "activateTab") {
+          return (id: number, options?: { focusWindow?: boolean }) => target.activateTab(id, options, lane);
+        }
+        const v = Reflect.get(target, prop, receiver) as unknown;
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+      }
+    });
   }
 
   async getTabInfo(tabId: number): Promise<TabInfo> {
@@ -21,9 +58,7 @@ export class TabManager {
 
   handleTabRemoved(tabId: number): void {
     this.agentCreatedTabIds.delete(tabId);
-    if (this.agentCurrentTabId === tabId) {
-      this.agentCurrentTabId = undefined;
-    }
+    this.forgetTab(tabId);
   }
 
   hasAgentCreatedTabs(): boolean {
@@ -41,7 +76,8 @@ export class TabManager {
       groupId: t.groupId ?? -1,
       index: t.index,
       title: t.title ?? "",
-      url: t.url ?? "",
+      // A tab that is still loading reports its destination only in pendingUrl.
+      url: t.url || (t as chrome.tabs.Tab & { pendingUrl?: string }).pendingUrl || "",
       active: t.active,
       pinned: t.pinned,
       audible: Boolean(t.audible),
@@ -127,7 +163,8 @@ export class TabManager {
 
   async resolveTabId(
     requestedTabId: number | undefined,
-    settings: BrowsmeSettings
+    settings: BrowsmeSettings,
+    lane = "agent"
   ): Promise<chrome.tabs.Tab> {
     if (requestedTabId !== undefined) {
       const tab = await chrome.tabs.get(requestedTabId);
@@ -140,13 +177,14 @@ export class TabManager {
           );
         }
       }
-      this.agentCurrentTabId = tab.id;
+      this.setAgentCurrentTab(tab.id, lane);
       return tab;
     }
 
-    if (this.agentCurrentTabId !== undefined) {
+    const laneTabId = lane === "sidepanel" ? undefined : this.agentCurrentTabByLane.get(lane);
+    if (laneTabId !== undefined) {
       try {
-        const agentTab = await chrome.tabs.get(this.agentCurrentTabId);
+        const agentTab = await chrome.tabs.get(laneTabId);
         if (agentTab?.id) {
           if (settings.accessScope === "tab_group") {
             const groupId = await this.findManagedGroupId(settings);
@@ -158,7 +196,7 @@ export class TabManager {
           }
         }
       } catch {
-        this.agentCurrentTabId = undefined;
+        this.agentCurrentTabByLane.delete(lane);
       }
     }
 
@@ -182,7 +220,8 @@ export class TabManager {
 
   async createTab(
     settings: BrowsmeSettings,
-    options: { url?: string; active?: boolean; windowId?: number; group?: boolean } = {}
+    options: { url?: string; active?: boolean; windowId?: number; group?: boolean } = {},
+    lane = "agent"
   ): Promise<TabInfo> {
     const createProps: chrome.tabs.CreateProperties = {
       active: options.active ?? false
@@ -219,7 +258,7 @@ export class TabManager {
       await this.ensureTabInManagedGroup(tab.id, settings);
     }
     const fresh = await chrome.tabs.get(tab.id);
-    this.agentCurrentTabId = fresh.id ?? tab.id;
+    this.setAgentCurrentTab(fresh.id ?? tab.id, lane);
     return this.mapTab(fresh);
   }
 
@@ -227,9 +266,7 @@ export class TabManager {
     if (tabIds.length === 0) return;
     for (const id of tabIds) {
       this.agentCreatedTabIds.delete(id);
-      if (this.agentCurrentTabId === id) {
-        this.agentCurrentTabId = undefined;
-      }
+      this.forgetTab(id);
     }
     await chrome.tabs.remove(tabIds);
   }
@@ -271,11 +308,12 @@ export class TabManager {
 
   async activateTab(
     tabId: number,
-    options: { focusWindow?: boolean } = {}
+    options: { focusWindow?: boolean } = {},
+    lane = "agent"
   ): Promise<TabInfo> {
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (!tab) throw new Error(`Tab ${tabId} not found.`);
-    this.agentCurrentTabId = tab.id ?? tabId;
+    this.setAgentCurrentTab(tab.id ?? tabId, lane);
     if (options.focusWindow === true && tab.windowId !== undefined) {
       await chrome.windows.update(tab.windowId, { focused: true });
     }
@@ -459,6 +497,87 @@ export class TabManager {
     }
   }
 
+  /** Resolve a CSS selector (piercing open shadow roots) to a viewport point. */
+  async resolveSelectorCoordinate(
+    tabId: number,
+    selector: string,
+    frameId = 0
+  ): Promise<{ x: number; y: number; width: number; height: number }> {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      func: (sel: string) => {
+        try {
+          document.createDocumentFragment().querySelector(sel);
+        } catch (err) {
+          return { found: false, error: `Invalid CSS selector '${sel}': ${err instanceof Error ? err.message : String(err)}` };
+        }
+        const queue: Array<Document | ShadowRoot> = [document];
+        let el: Element | null = null;
+        while (queue.length && !el) {
+          const root = queue.shift()!;
+          el = root.querySelector(sel);
+          if (el) break;
+          for (const n of Array.from(root.querySelectorAll("*"))) {
+            const sr = (n as HTMLElement).shadowRoot;
+            if (sr) queue.push(sr);
+          }
+        }
+        if (!el) return { found: false, error: `No element matches selector '${sel}'.` };
+        el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) {
+          return { found: false, error: `Element '${sel}' is not rendered (zero size).` };
+        }
+        return {
+          found: true,
+          x: Math.round(r.left + r.width / 2),
+          y: Math.round(r.top + r.height / 2),
+          width: r.width,
+          height: r.height
+        };
+      },
+      args: [selector]
+    });
+    const out = res[0]?.result as
+      | { found: boolean; x?: number; y?: number; width?: number; height?: number; error?: string }
+      | undefined;
+    if (!out?.found || out.x === undefined || out.y === undefined) {
+      throw new Error(out?.error || `Selector '${selector}' could not be resolved.`);
+    }
+    let x = out.x;
+    let y = out.y;
+    if (frameId !== 0) {
+      // Reuse the iframe offset walk of resolveElementCoordinate.
+      const base = await this.frameChainOffset(tabId, frameId);
+      x += base.left;
+      y += base.top;
+    }
+    return { x, y, width: out.width ?? 0, height: out.height ?? 0 };
+  }
+
+  private async frameChainOffset(tabId: number, frameId: number): Promise<{ left: number; top: number }> {
+    let left = 0;
+    let top = 0;
+    const frames = await this.listFrames(tabId);
+    const frameMap = new Map(frames.map((f) => [f.frameId, f]));
+    let curId = frameId;
+    while (curId !== 0) {
+      const curFrame = frameMap.get(curId);
+      if (!curFrame) break;
+      const parentId = curFrame.parentFrameId;
+      if (parentId < 0) break;
+      const offset =
+        (await this.probeFrameOffset(tabId, curId, parentId)) ??
+        (await this.guessFrameOffsetBySrc(tabId, parentId, curFrame.url));
+      if (offset) {
+        left += offset.left;
+        top += offset.top;
+      }
+      curId = parentId;
+    }
+    return { left, top };
+  }
+
   async resolveElementCoordinate(
     tabId: number,
     ref: string,
@@ -487,26 +606,11 @@ export class TabManager {
     let finalX = resolved.x;
     let finalY = resolved.y;
 
-    // If inside an iframe (frameId > 0), add each ancestor iframe's content-box
-    // offset up to the top frame.
+    // If inside an iframe, add each ancestor iframe's content-box offset.
     if (frameId !== 0) {
-      const frames = await this.listFrames(tabId);
-      const frameMap = new Map(frames.map((f) => [f.frameId, f]));
-      let curId = frameId;
-      while (curId !== 0) {
-        const curFrame = frameMap.get(curId);
-        if (!curFrame) break;
-        const parentId = curFrame.parentFrameId;
-        if (parentId < 0) break;
-        const offset =
-          (await this.probeFrameOffset(tabId, curId, parentId)) ??
-          (await this.guessFrameOffsetBySrc(tabId, parentId, curFrame.url));
-        if (offset) {
-          finalX += offset.left;
-          finalY += offset.top;
-        }
-        curId = parentId;
-      }
+      const offset = await this.frameChainOffset(tabId, frameId);
+      finalX += offset.left;
+      finalY += offset.top;
     }
 
     return {

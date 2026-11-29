@@ -24,6 +24,25 @@ if (manifest.manifest_version !== 3) {
 if (!manifest.name || manifest.name.length > 45) {
   errors.push(`manifest.name must be 1..45 chars (got ${manifest.name?.length ?? 0})`);
 }
+// Resolve __MSG_x__ placeholders through the default locale before validating.
+const localeMessages = (() => {
+  const loc = manifest.default_locale;
+  const file = loc ? path.join(distDir, "_locales", loc, "messages.json") : null;
+  return file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+})();
+for (const key of ["name", "description"]) {
+  const m = /^__MSG_(\w+)__$/.exec(String(manifest[key] ?? ""));
+  if (m) {
+    const resolved = localeMessages[m[1]]?.message;
+    if (!resolved) errors.push(`manifest.${key} references missing locale message '${m[1]}'`);
+    else manifest[key] = resolved;
+  }
+}
+for (const dir of fs.existsSync(path.join(distDir, "_locales")) ? fs.readdirSync(path.join(distDir, "_locales")) : []) {
+  const msgs = JSON.parse(fs.readFileSync(path.join(distDir, "_locales", dir, "messages.json"), "utf8"));
+  const desc = msgs.extDescription?.message ?? "";
+  if (desc.length > 132) errors.push(`_locales/${dir} extDescription exceeds 132 chars (${desc.length})`);
+}
 if (!manifest.description || manifest.description.length > 132) {
   errors.push(
     `manifest.description must be 1..132 chars for Chrome Web Store (got ${manifest.description?.length ?? 0})`

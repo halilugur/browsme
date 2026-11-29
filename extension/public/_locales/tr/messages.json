@@ -1,0 +1,17 @@
+{
+  "extName": {
+    "message": "Browsme"
+  },
+  "extDescription": {
+    "message": "Native/WebSocket köprüsü, CDP kontrolü, DOM ve erişilebilirlik araçları, tanılama ve GIF kaydıyla yerel Chrome otomasyonu."
+  },
+  "actionTitle": {
+    "message": "Browsme'yi aç"
+  },
+  "cmdToggleSidePanel": {
+    "message": "Browsme yan panelini aç/kapat"
+  },
+  "cmdStopAgent": {
+    "message": "Çalışan Browsme otomasyonunu durdur"
+  }
+}

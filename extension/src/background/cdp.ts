@@ -100,12 +100,22 @@ export class CdpManager {
   private lastNetworkActivityByTab = new Map<number, number>();
   private interceptRulesByTab = new Map<number, NetworkInterceptRule[]>();
   private dialogsByTab = new Map<number, JsDialogInfo>();
+  private dialogSessionByTab = new Map<number, string | undefined>();
   private lastFileChooserByTab = new Map<
     number,
     { backendNodeId?: number; mode?: string; at: number }
   >();
   private fileChooserGuardRefs = new Map<number, number>();
-  private executionContextsByTab = new Map<number, Map<number, { isDefault: boolean }>>();
+  /** key: `${sessionId ?? ""}:${contextId}` — context ids are only unique per CDP session. */
+  private executionContextsByTab = new Map<
+    number,
+    Map<string, { id: number; sessionId?: string; isDefault: boolean }>
+  >();
+  /** Flattened child sessions for out-of-process iframes (OOPIF), per tab. */
+  private childSessionsByTab = new Map<number, Map<string, { url: string }>>();
+  private requestSessionByTab = new Map<number, Map<string, string>>();
+  private dragDataByTab = new Map<number, Record<string, unknown>>();
+  private windowOpensByTab = new Map<number, Array<{ url: string; at: number }>>();
   private pinReasonsByTab = new Map<number, Set<string>>();
   private beforeunloadPolicyByTab = new Map<number, "accept" | "dismiss">();
   private beforeunloadOutcomeByTab = new Map<number, BeforeunloadOutcome>();
@@ -134,7 +144,8 @@ export class CdpManager {
     chrome.debugger.onEvent.addListener((source, method, params) => {
       const tabId = source.tabId;
       if (tabId === undefined) return;
-      this.handleDebuggerEvent(tabId, method, (params || {}) as Record<string, unknown>);
+      const sessionId = (source as { sessionId?: string }).sessionId;
+      this.handleDebuggerEvent(tabId, method, (params || {}) as Record<string, unknown>, sessionId);
     });
 
     chrome.debugger.onDetach.addListener((source) => {
@@ -150,6 +161,8 @@ export class CdpManager {
       this.fileChooserGuardRefs.delete(tabId);
       this.pinReasonsByTab.delete(tabId);
       this.executionContextsByTab.delete(tabId);
+      this.childSessionsByTab.delete(tabId);
+      this.requestSessionByTab.delete(tabId);
       this.clearIdleDetachTimer(tabId);
     });
   }
@@ -157,8 +170,66 @@ export class CdpManager {
   private handleDebuggerEvent(
     tabId: number,
     method: string,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    sessionId?: string
   ): void {
+    if (method === "Target.attachedToTarget") {
+      const child = typeof params.sessionId === "string" ? params.sessionId : undefined;
+      const info = params.targetInfo as { type?: string; url?: string } | undefined;
+      if (child && info?.type === "iframe") {
+        let map = this.childSessionsByTab.get(tabId);
+        if (!map) {
+          map = new Map();
+          this.childSessionsByTab.set(tabId, map);
+        }
+        map.set(child, { url: info.url ?? "" });
+        void Promise.allSettled([
+          this.rawCommand(tabId, "Runtime.enable", undefined, child),
+          this.rawCommand(tabId, "Network.enable", undefined, child),
+          this.rawCommand(tabId, "Page.enable", undefined, child),
+          this.rawCommand(
+            tabId,
+            "Target.setAutoAttach",
+            { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+            child
+          ),
+          this.rawCommand(tabId, "Runtime.runIfWaitingForDebugger", undefined, child)
+        ]);
+      }
+      return;
+    }
+    if (method === "Target.detachedFromTarget") {
+      const child = typeof params.sessionId === "string" ? params.sessionId : undefined;
+      if (child) {
+        this.childSessionsByTab.get(tabId)?.delete(child);
+        const ctxs = this.executionContextsByTab.get(tabId);
+        for (const [k, v] of ctxs ?? []) if (v.sessionId === child) ctxs!.delete(k);
+      }
+      return;
+    }
+    if (sessionId && method.startsWith("Network.") && typeof params.requestId === "string") {
+      let map = this.requestSessionByTab.get(tabId);
+      if (!map) {
+        map = new Map();
+        this.requestSessionByTab.set(tabId, map);
+      }
+      map.set(params.requestId, sessionId);
+      if (map.size > 2000) map.delete(map.keys().next().value as string);
+    }
+    if (method === "Page.windowOpen" && !sessionId) {
+      const url = typeof params.url === "string" ? params.url : "";
+      if (url) {
+        const list = this.windowOpensByTab.get(tabId) ?? [];
+        list.push({ url, at: Date.now() });
+        this.windowOpensByTab.set(tabId, list.slice(-20));
+      }
+      return;
+    }
+    if (method === "Input.dragIntercepted") {
+      const data = params.data as Record<string, unknown> | undefined;
+      if (data) this.dragDataByTab.set(tabId, data);
+      return;
+    }
     if (method === "Runtime.executionContextCreated") {
       const c = params.context as
         | { id?: number; auxData?: { isDefault?: boolean } }
@@ -169,17 +240,22 @@ export class CdpManager {
           map = new Map();
           this.executionContextsByTab.set(tabId, map);
         }
-        map.set(c.id, { isDefault: Boolean(c.auxData?.isDefault) });
+        map.set(`${sessionId ?? ""}:${c.id}`, {
+          id: c.id,
+          sessionId,
+          isDefault: Boolean(c.auxData?.isDefault)
+        });
       }
       return;
     }
     if (method === "Runtime.executionContextDestroyed") {
       const id = params.executionContextId;
-      if (typeof id === "number") this.executionContextsByTab.get(tabId)?.delete(id);
+      if (typeof id === "number") this.executionContextsByTab.get(tabId)?.delete(`${sessionId ?? ""}:${id}`);
       return;
     }
     if (method === "Runtime.executionContextsCleared") {
-      this.executionContextsByTab.delete(tabId);
+      const ctxs = this.executionContextsByTab.get(tabId);
+      for (const [k, v] of ctxs ?? []) if (v.sessionId === sessionId) ctxs!.delete(k);
       return;
     }
     if (method === "Runtime.consoleAPICalled") {
@@ -355,7 +431,7 @@ export class CdpManager {
           timestamp: Date.now()
         });
         chrome.debugger.sendCommand(
-          { tabId },
+          { tabId, ...(sessionId ? { sessionId } : {}) } as chrome.debugger.Debuggee,
           "Page.handleJavaScriptDialog",
           { accept },
           () => {
@@ -363,6 +439,7 @@ export class CdpManager {
           }
         );
       } else {
+        this.dialogSessionByTab.set(tabId, sessionId);
         this.dialogsByTab.set(tabId, {
           tabId,
           type: dialogType,
@@ -382,7 +459,9 @@ export class CdpManager {
       });
     } else if (method === "Page.frameNavigated") {
       const frame = params.frame as { parentId?: string; url?: string } | undefined;
-      if (frame && !frame.parentId) {
+      // Child (OOPIF) sessions report their iframe as a root frame; only the tab's
+      // own session describes a real top-level navigation.
+      if (frame && !frame.parentId && !sessionId) {
         this.inFlightNetworkByTab.delete(tabId);
         if (frame.url) {
           const newDomain = extractDomain(frame.url);
@@ -505,8 +584,9 @@ export class CdpManager {
     tabId: number,
     requestId: string
   ): Promise<{ body: string; base64Encoded: boolean }> {
-    const res = await this.sendCommand<{ body?: string; base64Encoded?: boolean }>(
+    const res = await this.sessionCommand<{ body?: string; base64Encoded?: boolean }>(
       tabId,
+      this.requestSessionByTab.get(tabId)?.get(requestId),
       "Network.getResponseBody",
       { requestId }
     );
@@ -735,6 +815,10 @@ export class CdpManager {
     this.fileChooserGuardRefs.delete(tabId);
     this.pinReasonsByTab.delete(tabId);
     this.executionContextsByTab.delete(tabId);
+    this.childSessionsByTab.delete(tabId);
+    this.requestSessionByTab.delete(tabId);
+    this.dragDataByTab.delete(tabId);
+    this.windowOpensByTab.delete(tabId);
     this.beforeunloadPolicyByTab.delete(tabId);
     this.beforeunloadOutcomeByTab.delete(tabId);
     this.screencastRefs.delete(tabId);
@@ -767,7 +851,14 @@ export class CdpManager {
         this.rawCommand(tabId, "Page.enable"),
         this.rawCommand(tabId, "Runtime.enable"),
         this.rawCommand(tabId, "Network.enable"),
-        this.rawCommand(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true })
+        this.rawCommand(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }),
+        // Expose out-of-process iframes as flattened child sessions (console,
+        // network, JS evaluation and file inputs inside cross-origin iframes).
+        this.rawCommand(tabId, "Target.setAutoAttach", {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true
+        })
       ]);
     })().finally(() => {
       this.attachPromises.delete(tabId);
@@ -784,6 +875,8 @@ export class CdpManager {
     this.pinReasonsByTab.delete(tabId);
     this.fileChooserGuardRefs.delete(tabId);
     this.executionContextsByTab.delete(tabId);
+    this.childSessionsByTab.delete(tabId);
+    this.requestSessionByTab.delete(tabId);
     try {
       await chrome.debugger.detach({ tabId });
     } catch {
@@ -801,10 +894,13 @@ export class CdpManager {
   private rawCommand<T = Record<string, unknown>>(
     tabId: number,
     method: string,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    sessionId?: string
   ): Promise<T> {
+    // Chrome 125+: a sessionId routes the command to a flattened child target (OOPIF).
+    const target = (sessionId ? { tabId, sessionId } : { tabId }) as chrome.debugger.Debuggee;
     return new Promise((resolve, reject) => {
-      chrome.debugger.sendCommand({ tabId }, method, params, (result) => {
+      chrome.debugger.sendCommand(target, method, params, (result) => {
         if (chrome.runtime.lastError) {
           reject(new Error(chrome.runtime.lastError.message));
         } else {
@@ -812,6 +908,27 @@ export class CdpManager {
         }
       });
     });
+  }
+
+  async sessionCommand<T = Record<string, unknown>>(
+    tabId: number,
+    sessionId: string | undefined,
+    method: string,
+    params?: Record<string, unknown>
+  ): Promise<T> {
+    if (!sessionId) return this.sendCommand<T>(tabId, method, params);
+    await this.attach(tabId);
+    this.touchTabActivity(tabId);
+    return this.rawCommand<T>(tabId, method, params, sessionId);
+  }
+
+  /** URLs this tab opened via window.open / target=_blank since `sinceMs`. */
+  getWindowOpensSince(tabId: number, sinceMs: number): string[] {
+    return (this.windowOpensByTab.get(tabId) ?? []).filter((w) => w.at >= sinceMs).map((w) => w.url);
+  }
+
+  getChildSessionIds(tabId: number): string[] {
+    return Array.from(this.childSessionsByTab.get(tabId)?.keys() ?? []);
   }
 
   async sendCommand<T = Record<string, unknown>>(
@@ -1035,49 +1152,80 @@ export class CdpManager {
     endX: number,
     endY: number,
     modifiersStr?: string
-  ): Promise<void> {
+  ): Promise<{ html5: boolean }> {
     const modifiers = parseModifierString(modifiersStr);
     this.lastCursorByTab.set(tabId, [startX, startY]);
-    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
-      type: "mouseMoved",
-      x: startX,
-      y: startY,
-      modifiers
-    });
-    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: startX,
-      y: startY,
-      button: "left",
-      buttons: 1,
-      clickCount: 1,
-      modifiers
-    });
-
-    const steps = 10;
-    for (let i = 1; i <= steps; i++) {
-      const ix = Math.round(startX + ((endX - startX) * i) / steps);
-      const iy = Math.round(startY + ((endY - startY) * i) / steps);
+    this.dragDataByTab.delete(tabId);
+    // Synthetic mouse moves never start a native HTML5 drag session (dragstart /
+    // drop never fire). With drag interception Chrome hands us the drag data so
+    // we can complete it with Input.dispatchDragEvent, like Puppeteer does.
+    const intercepting = await this.sendCommand(tabId, "Input.setInterceptDrags", { enabled: true })
+      .then(() => true)
+      .catch(() => false);
+    let html5 = false;
+    try {
       await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
         type: "mouseMoved",
-        x: ix,
-        y: iy,
-        button: "left",
-        buttons: 1,
+        x: startX,
+        y: startY,
         modifiers
       });
-    }
+      await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: startX,
+        y: startY,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        modifiers
+      });
 
-    this.lastCursorByTab.set(tabId, [endX, endY]);
-    await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: endX,
-      y: endY,
-      button: "left",
-      buttons: 0,
-      clickCount: 1,
-      modifiers
-    });
+      const steps = 10;
+      for (let i = 1; i <= steps; i++) {
+        const ix = Math.round(startX + ((endX - startX) * i) / steps);
+        const iy = Math.round(startY + ((endY - startY) * i) / steps);
+        await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: ix,
+          y: iy,
+          button: "left",
+          buttons: 1,
+          modifiers
+        });
+        if (intercepting && this.dragDataByTab.has(tabId)) break;
+      }
+
+      const dragData = this.dragDataByTab.get(tabId);
+      if (intercepting && dragData) {
+        html5 = true;
+        for (const type of ["dragEnter", "dragOver", "drop"] as const) {
+          await this.sendCommand(tabId, "Input.dispatchDragEvent", {
+            type,
+            x: endX,
+            y: endY,
+            data: dragData,
+            modifiers
+          });
+        }
+      }
+
+      this.lastCursorByTab.set(tabId, [endX, endY]);
+      await this.sendCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: endX,
+        y: endY,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        modifiers
+      });
+    } finally {
+      this.dragDataByTab.delete(tabId);
+      if (intercepting) {
+        await this.rawCommand(tabId, "Input.setInterceptDrags", { enabled: false }).catch(() => {});
+      }
+    }
+    return { html5 };
   }
 
   async scroll(
@@ -1407,11 +1555,12 @@ export class CdpManager {
     accept: boolean,
     promptText?: string
   ): Promise<void> {
-    await this.sendCommand(tabId, "Page.handleJavaScriptDialog", {
+    await this.sessionCommand(tabId, this.dialogSessionByTab.get(tabId), "Page.handleJavaScriptDialog", {
       accept,
       promptText
     });
     this.dialogsByTab.delete(tabId);
+    this.dialogSessionByTab.delete(tabId);
   }
 
   async evaluate(
@@ -1422,16 +1571,17 @@ export class CdpManager {
       returnByValue?: boolean;
       replMode?: boolean;
       contextId?: number;
+      sessionId?: string;
     } = {}
   ): Promise<{ value: unknown; error?: string }> {
     const runEval = (replMode: boolean) =>
-      this.sendCommand<{
+      this.sessionCommand<{
         result?: { type?: string; value?: unknown; description?: string; subtype?: string };
         exceptionDetails?: {
           text?: string;
           exception?: { description?: string; value?: unknown };
         };
-      }>(tabId, "Runtime.evaluate", {
+      }>(tabId, options.sessionId, "Runtime.evaluate", {
         expression,
         awaitPromise: options.awaitPromise ?? true,
         returnByValue: options.returnByValue ?? true,
@@ -1468,21 +1618,25 @@ export class CdpManager {
    * Find the default (page MAIN world) execution context of a frame that was
    * tagged with `globalThis.__browsmeFrameMark = mark`. Evaluating there via CDP
    * is not subject to the page's CSP (unlike `new Function` in the page).
-   * Cross-process iframes (OOPIF) are not visible to the tab session -> undefined.
+   * Cross-process iframes (OOPIF) are searched through their auto-attached child sessions.
    */
-  async findExecutionContextByMark(tabId: number, mark: string): Promise<number | undefined> {
+  async findExecutionContextByMark(
+    tabId: number,
+    mark: string
+  ): Promise<{ contextId: number; sessionId?: string } | undefined> {
     await this.attach(tabId);
-    const scan = async (): Promise<number | undefined> => {
+    const scan = async (): Promise<{ contextId: number; sessionId?: string } | undefined> => {
       const contexts = this.executionContextsByTab.get(tabId);
       if (!contexts) return undefined;
-      for (const [id, info] of contexts) {
+      for (const info of contexts.values()) {
         if (!info.isDefault) continue;
-        const res = await this.sendCommand<{ result?: { value?: unknown } }>(
+        const res = await this.sessionCommand<{ result?: { value?: unknown } }>(
           tabId,
+          info.sessionId,
           "Runtime.evaluate",
-          { expression: "globalThis.__browsmeFrameMark", returnByValue: true, contextId: id }
+          { expression: "globalThis.__browsmeFrameMark", returnByValue: true, contextId: info.id }
         ).catch(() => undefined);
-        if (res?.result?.value === mark) return id;
+        if (res?.result?.value === mark) return { contextId: info.id, sessionId: info.sessionId };
       }
       return undefined;
     };
@@ -1490,11 +1644,114 @@ export class CdpManager {
     if (found === undefined) {
       // Contexts may predate our listener (already attached): re-enable to replay them.
       this.executionContextsByTab.delete(tabId);
-      await this.rawCommand(tabId, "Runtime.disable").catch(() => {});
-      await this.rawCommand(tabId, "Runtime.enable").catch(() => {});
+      for (const sid of [undefined, ...this.getChildSessionIds(tabId)]) {
+        await this.rawCommand(tabId, "Runtime.disable", undefined, sid).catch(() => {});
+        await this.rawCommand(tabId, "Runtime.enable", undefined, sid).catch(() => {});
+      }
       found = await scan();
     }
     return found;
+  }
+
+  /**
+   * Chrome's computed accessibility tree. Interactive nodes get `ax_<backendId>`
+   * refs that bindAxRef() maps into the page's ref registry.
+   */
+  async getAccessibilityTreeText(
+    tabId: number,
+    options: { interactiveOnly?: boolean; maxChars?: number; maxDepth?: number } = {}
+  ): Promise<{ text: string; refs: number }> {
+    await this.sendCommand(tabId, "Accessibility.enable").catch(() => {});
+    const res = await this.sendCommand<{
+      nodes?: Array<{
+        nodeId: string;
+        ignored?: boolean;
+        role?: { value?: string };
+        name?: { value?: string };
+        value?: { value?: unknown };
+        properties?: Array<{ name: string; value?: { value?: unknown } }>;
+        childIds?: string[];
+        parentId?: string;
+        backendDOMNodeId?: number;
+      }>;
+    }>(tabId, "Accessibility.getFullAXTree", {});
+    const nodes = res.nodes ?? [];
+    const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+    const INTERACTIVE = new Set([
+      "button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch",
+      "slider", "spinbutton", "menuitem", "menuitemcheckbox", "menuitemradio", "tab",
+      "option", "listbox", "treeitem", "textfield", "PopUpButton"
+    ]);
+    const SKIP = new Set(["none", "generic", "InlineTextBox", "LineBreak", "presentation"]);
+    const lines: string[] = [];
+    let refs = 0;
+    const maxChars = options.maxChars ?? 50_000;
+    const maxDepth = options.maxDepth ?? 40;
+    let size = 0;
+    const visit = (id: string, depth: number) => {
+      if (size > maxChars || depth > maxDepth) return;
+      const n = byId.get(id);
+      if (!n) return;
+      const role = String(n.role?.value ?? "");
+      const name = String(n.name?.value ?? "").replace(/\s+/g, " ").trim();
+      const interactive = INTERACTIVE.has(role);
+      const show =
+        !n.ignored &&
+        !SKIP.has(role) &&
+        !(role === "StaticText" && options.interactiveOnly) &&
+        (!options.interactiveOnly || interactive) &&
+        (role !== "StaticText" || name.length > 0);
+      let nextDepth = depth;
+      if (show) {
+        let line = `${" ".repeat(depth)}${role}`;
+        if (name) line += ` "${name.slice(0, 120).replace(/"/g, '\\"')}"`;
+        if (interactive && typeof n.backendDOMNodeId === "number") {
+          line += ` [ax_${n.backendDOMNodeId}]`;
+          refs++;
+        }
+        const val = n.value?.value;
+        if (val !== undefined && val !== "" && interactive) line += ` value="${String(val).slice(0, 80)}"`;
+        for (const p of n.properties ?? []) {
+          const v = p.value?.value;
+          if (["checked", "expanded", "selected", "disabled", "required", "pressed"].includes(p.name) && v && v !== "false") {
+            line += ` ${p.name}${v === true || v === "true" ? "" : `=${String(v)}`}`;
+          }
+        }
+        lines.push(line);
+        size += line.length + 1;
+        nextDepth = depth + 1;
+      }
+      for (const c of n.childIds ?? []) visit(c, nextDepth);
+    };
+    const root = nodes.find((n) => !n.parentId);
+    if (root) visit(root.nodeId, 0);
+    let text = lines.join("\n");
+    if (size > maxChars) text += `\n[truncated at ~${maxChars} characters]`;
+    return { text, refs };
+  }
+
+  /**
+   * Make an `ax_<backendNodeId>` ref usable by ref-based tools: tag the DOM node
+   * through CDP, then the page-side helper registers it in __browsmeElementMap.
+   */
+  async tagAxRef(tabId: number, ref: string): Promise<boolean> {
+    const m = /^ax_(\d+)$/.exec(ref);
+    if (!m) return false;
+    const backendNodeId = Number(m[1]);
+    await this.sendCommand(tabId, "DOM.getDocument", { depth: 0 });
+    const pushed = await this.sendCommand<{ nodeIds?: number[] }>(
+      tabId,
+      "DOM.pushNodesByBackendIdsToFrontend",
+      { backendNodeIds: [backendNodeId] }
+    );
+    const nodeId = pushed.nodeIds?.[0];
+    if (!nodeId) return false;
+    await this.sendCommand(tabId, "DOM.setAttributeValue", {
+      nodeId,
+      name: "data-browsme-axref",
+      value: ref
+    });
+    return true;
   }
 
   async printToPdf(
@@ -1557,6 +1814,22 @@ export class CdpManager {
         files
       });
       return;
+    }
+
+    // Cross-process iframes live in child sessions with their own DOM.
+    for (const sid of this.getChildSessionIds(tabId)) {
+      const childDoc = await this.sessionCommand<{ root?: CdpDomNode }>(tabId, sid, "DOM.getDocument", {
+        depth: -1,
+        pierce: true
+      }).catch(() => undefined);
+      const hit = findCdpNodeByAttr(childDoc?.root, "data-browsme-upload-id", uploadMarkerId);
+      if (hit?.backendNodeId || (hit?.nodeId && hit.nodeId > 0)) {
+        await this.sessionCommand(tabId, sid, "DOM.setFileInputFiles", {
+          ...(hit.backendNodeId ? { backendNodeId: hit.backendNodeId } : { nodeId: hit.nodeId }),
+          files
+        });
+        return;
+      }
     }
 
     throw new Error(`Marked file input '${uploadMarkerId}' not found in DOM.`);

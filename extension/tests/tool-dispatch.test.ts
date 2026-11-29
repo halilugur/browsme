@@ -319,6 +319,9 @@ function installChromeMock() {
     },
     emitCdpEvent(tabId: number, method: string, params: Record<string, unknown>) {
       for (const l of debuggerListeners) l({ tabId }, method, params);
+    },
+    emitSessionEvent(tabId: number, sessionId: string, method: string, params: Record<string, unknown>) {
+      for (const l of debuggerListeners) l({ tabId, sessionId } as { tabId?: number }, method, params);
     }
   };
 }
@@ -1639,5 +1642,278 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
       env.chromeMock.debugger.sendCommand = origSend;
       exec.mockImplementation(orig);
     }
+  });
+  // ---- helpers for the release feature tests ----
+  type ExecOpts = { func: (...a: unknown[]) => unknown; args?: unknown[]; files?: string[]; world?: string };
+  const withExec = async (
+    route: (src: string, opts: ExecOpts) => unknown[] | undefined,
+    body: () => Promise<void>
+  ) => {
+    const exec = env.chromeMock.scripting.executeScript;
+    const orig = exec.getMockImplementation()!;
+    exec.mockImplementation((async (opts: ExecOpts) => {
+      const routed = opts.func ? route(opts.func.toString(), opts) : undefined;
+      return routed ?? orig(opts as never);
+    }) as never);
+    try {
+      await body();
+    } finally {
+      exec.mockImplementation(orig);
+    }
+  };
+  type SendFn = (
+    target: { tabId: number; sessionId?: string },
+    method: string,
+    params: Record<string, unknown> | undefined,
+    cb: (res: unknown) => void
+  ) => void;
+  const withSend = async (wrap: (orig: SendFn) => SendFn, body: () => Promise<void>) => {
+    const orig = env.chromeMock.debugger.sendCommand as unknown as SendFn;
+    env.chromeMock.debugger.sendCommand = vi.fn(wrap(orig)) as never;
+    try {
+      await body();
+    } finally {
+      env.chromeMock.debugger.sendCommand = orig as never;
+    }
+  };
+
+  it("clicks by CSS selector and falls back to the recorded coordinate", async () => {
+    let found = true;
+    await withExec(
+      (src) =>
+        src.includes("No element matches selector")
+          ? [{ result: found ? { found: true, x: 33, y: 44, width: 10, height: 10 } : { found: false, error: "No element matches selector '#x'." } }]
+          : undefined,
+      async () => {
+        const hit = await registry.execute("computer", { tabId: 101, action: "left_click", selector: "#buy" }, "native");
+        expect((hit.data as { x: number }).x).toBe(33);
+        found = false;
+        const fallback = await registry.execute(
+          "computer",
+          { tabId: 101, action: "left_click", selector: "#gone", coordinate: [7, 8] },
+          "native"
+        );
+        expect((fallback.data as { x: number; y: number })).toMatchObject({ x: 7, y: 8 });
+        const fail = await registry.execute("computer", { tabId: 101, action: "left_click", selector: "#gone" }, "native");
+        expect(fail.success).toBe(false);
+        expect(fail.error).toContain("No element matches");
+      }
+    );
+  });
+
+  it("returns set-of-marks refs with an annotated screenshot", async () => {
+    await withExec(
+      (src) =>
+        src.includes("__browsmeCollectMarks")
+          ? [{ result: [{ ref: "ref_7", role: "button", name: "Pay", x: 10, y: 20, width: 50, height: 20 }] }]
+          : undefined,
+      async () => {
+        const shot = await registry.execute("computer", { tabId: 101, action: "screenshot", annotate: true }, "native");
+        expect(shot.success).toBe(true);
+        expect(shot.output).toContain('[1] ref_7 button "Pay"');
+        expect((shot.data as { marks: Array<{ mark: number; ref: string }> }).marks[0]).toMatchObject({ mark: 1, ref: "ref_7" });
+      }
+    );
+  });
+
+  it("reads Chrome's accessibility tree and binds ax_ refs for ref-based tools", async () => {
+    await withSend(
+      (orig) => (target, method, params, cb) => {
+        if (method === "Accessibility.getFullAXTree") {
+          cb({
+            nodes: [
+              { nodeId: "1", role: { value: "RootWebArea" }, name: { value: "Shop" }, childIds: ["2", "3"] },
+              { nodeId: "2", parentId: "1", role: { value: "button" }, name: { value: "Checkout" }, backendDOMNodeId: 55, childIds: [] },
+              { nodeId: "3", parentId: "1", role: { value: "generic" }, ignored: true, childIds: [] }
+            ]
+          });
+          return;
+        }
+        if (method === "DOM.pushNodesByBackendIdsToFrontend") {
+          cb({ nodeIds: [(params?.backendNodeIds as number[])[0] === 55 ? 901 : 0] });
+          return;
+        }
+        orig(target, method, params, cb);
+      },
+      async () => {
+        const tree = await registry.execute("read_page", { tabId: 101, source: "accessibility" }, "native");
+        expect(tree.output).toContain('button "Checkout" [ax_55]');
+        expect(tree.output).not.toContain("generic");
+
+        let registered = "";
+        await withExec(
+          (src, opts) => {
+            if (src.includes("data-browsme-axref")) {
+              registered = String(opts.args?.[0]);
+              return [{ result: true }];
+            }
+            return undefined;
+          },
+          async () => {
+            const click = await registry.execute("computer", { tabId: 101, action: "left_click", ref: "ax_55" }, "native");
+            expect(click.success).toBe(true);
+          }
+        );
+        expect(registered).toBe("ax_55");
+        expect(
+          env.debuggerCalls.some((c) => c.method === "DOM.setAttributeValue" && c.params?.value === "ax_55" && c.params?.nodeId === 901)
+        ).toBe(true);
+      }
+    );
+  });
+
+  it("pauses agent calls while the user has taken over and resumes them", async () => {
+    registry.setPaused(true);
+    expect(registry.isPaused()).toBe(true);
+    const pending = registry.execute("tabs_context", {}, "native");
+    let settled = false;
+    void pending.then(() => (settled = true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(settled).toBe(false);
+    // Side Panel actions are never held
+    expect((await registry.execute("tabs_context", {}, "sidepanel")).success).toBe(true);
+    registry.setPaused(false);
+    expect((await pending).success).toBe(true);
+  });
+
+  it("reads and writes the clipboard through the offscreen document", async () => {
+    const send = env.chromeMock.runtime.sendMessage;
+    (env.chromeMock as unknown as { offscreen: unknown }).offscreen = {
+      createDocument: vi.fn(async () => {}),
+      Reason: { AUDIO_PLAYBACK: "AUDIO_PLAYBACK", BLOBS: "BLOBS", CLIPBOARD: "CLIPBOARD" }
+    };
+    (env.chromeMock.runtime as unknown as Record<string, unknown>).getContexts = vi.fn(async () => [{}]);
+    (env.chromeMock.runtime as unknown as Record<string, unknown>).ContextType = { OFFSCREEN_DOCUMENT: "OFFSCREEN_DOCUMENT" };
+    send.mockImplementation((async (msg: { type?: string; op?: string; text?: string }) => {
+      if (msg.type === "OFFSCREEN_CLIPBOARD") {
+        return msg.op === "read" ? { success: true, text: "copied!" } : { success: true };
+      }
+      return { ok: true };
+    }) as never);
+    const w = await registry.execute("clipboard", { action: "write", text: "hello" }, "native");
+    expect(w.success).toBe(true);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: "OFFSCREEN_CLIPBOARD", op: "write", text: "hello" }));
+    const r = await registry.execute("clipboard", { action: "read" }, "native");
+    expect(r.output).toBe("copied!");
+  });
+
+  it("waits for a download to complete", async () => {
+    let polls = 0;
+    env.chromeMock.downloads.search.mockImplementation((async () => {
+      polls++;
+      return [{ id: 7, filename: "/d/report.pdf", url: "https://x/r.pdf", state: polls < 3 ? "in_progress" : "complete", bytesReceived: 1, totalBytes: 1 }];
+    }) as never);
+    const res = await registry.execute("downloads_manage", { action: "wait", downloadId: 7, timeoutMs: 5000 }, "native");
+    expect(res.success).toBe(true);
+    expect(res.output).toContain("complete");
+    expect(polls).toBeGreaterThanOrEqual(3);
+  });
+
+  it("completes HTML5 drag-and-drop through drag interception", async () => {
+    await withSend(
+      (orig) => (target, method, params, cb) => {
+        orig(target, method, params, cb);
+        if (method === "Input.dispatchMouseEvent" && params?.type === "mouseMoved" && params?.buttons === 1) {
+          env.emitCdpEvent(101, "Input.dragIntercepted", { data: { items: [{ mimeType: "text/plain", data: "card-1" }], dragOperationsMask: 1 } });
+        }
+      },
+      async () => {
+        env.debuggerCalls.length = 0;
+        const res = await registry.execute(
+          "computer",
+          { tabId: 101, action: "left_click_drag", start_coordinate: [10, 10], coordinate: [300, 200] },
+          "native"
+        );
+        expect(res.success).toBe(true);
+        expect((res.data as { html5: boolean }).html5).toBe(true);
+        const dragTypes = env.debuggerCalls.filter((c) => c.method === "Input.dispatchDragEvent").map((c) => c.params?.type);
+        expect(dragTypes).toEqual(["dragEnter", "dragOver", "drop"]);
+        const toggles = env.debuggerCalls.filter((c) => c.method === "Input.setInterceptDrags").map((c) => c.params?.enabled);
+        expect(toggles).toEqual([true, false]);
+      }
+    );
+  });
+
+  it("routes OOPIF child sessions: console capture and javascript_tool context", async () => {
+    let mark = "";
+    await withExec(
+      (src, opts) => {
+        if (src.includes("__browsmeFrameMark")) {
+          mark = String(opts.args?.[0]);
+          return [{ result: undefined }];
+        }
+        return undefined;
+      },
+      async () => {
+        await withSend(
+          (orig) => (target, method, params, cb) => {
+            if (target.sessionId === "S1" && method === "Runtime.evaluate") {
+              cb({
+                result: {
+                  type: "string",
+                  value: params?.expression === "globalThis.__browsmeFrameMark" ? mark : "oopif-ok"
+                }
+              });
+              return;
+            }
+            orig(target, method, params, cb);
+          },
+          async () => {
+            await registry.execute("read_console_messages", { tabId: 101 }, "native");
+            expect(env.debuggerCalls.some((c) => c.method === "Target.setAutoAttach" && c.params?.flatten === true)).toBe(true);
+            env.emitCdpEvent(101, "Target.attachedToTarget", {
+              sessionId: "S1",
+              targetInfo: { type: "iframe", url: "https://pay.other.com/" }
+            });
+            // events from the child session carry source.sessionId
+            env.emitSessionEvent(101, "S1", "Runtime.consoleAPICalled", {
+              type: "error",
+              args: [{ value: "iframe boom" }],
+              timestamp: Date.now()
+            });
+            env.emitSessionEvent(101, "S1", "Runtime.executionContextCreated", {
+              context: { id: 1, auxData: { isDefault: true } }
+            });
+            const con = await registry.execute("read_console_messages", { tabId: 101, onlyErrors: true }, "native");
+            expect(con.output).toContain("iframe boom");
+            const js = await registry.execute("javascript_tool", { tabId: 101, frameId: 2, text: "location.host" }, "native");
+            expect(js.output).toBe("oopif-ok");
+          }
+        );
+      }
+    );
+  });
+
+  it("keeps separate current tabs per caller lane", async () => {
+    const tabs = (registry as unknown as { deps: { tabs: TabManager } }).deps.tabs;
+    const a = await registry.execute("tabs_create", { url: "https://a.example" }, "native");
+    const aId = (a.data as { id: number }).id;
+    const b = await registry.execute("tabs_create", { url: "https://b.example" }, "websocket");
+    const bId = (b.data as { id: number }).id;
+    expect(tabs.getAgentCurrentTab("native")).toBe(aId);
+    expect(tabs.getAgentCurrentTab("websocket")).toBe(bId);
+    env.chromeMock.scripting.executeScript.mockClear();
+    await registry.execute("get_page_text", {}, "native");
+    expect(env.chromeMock.scripting.executeScript).toHaveBeenCalledWith(
+      expect.objectContaining({ target: expect.objectContaining({ tabId: aId }) })
+    );
+    // Side Panel never records/uses an agent tab
+    await registry.execute("tabs_activate", { tabId: bId }, "sidepanel");
+    expect(tabs.getAgentCurrentTab("sidepanel")).toBeUndefined();
+  });
+
+  it("persists execution logs across service-worker restarts via storage.session", async () => {
+    const mem: Record<string, unknown> = {};
+    (env.chromeMock.storage as unknown as Record<string, unknown>).session = {
+      get: vi.fn(async (k: string) => ({ [k]: mem[k] })),
+      set: vi.fn(async (items: Record<string, unknown>) => Object.assign(mem, items))
+    };
+    await registry.execute("tabs_context", {}, "native");
+    await new Promise((r) => setTimeout(r, 450));
+    expect(Array.isArray(mem.browsme_execution_logs)).toBe(true);
+
+    const fresh = new ToolRegistry((registry as unknown as { deps: never }).deps);
+    await fresh.restoreLogs();
+    expect(fresh.getLogs()[0]?.tool).toBe("tabs_context");
   });
 });

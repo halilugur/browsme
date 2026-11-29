@@ -5,6 +5,7 @@ import {
   startClickInterception
 } from "../foregroundGuard.js";
 import type { ToolContext } from "./context.js";
+import { describeToolAction } from "./labels.js";
 
 const FILE_CHOOSER_HINT =
   "A native file picker was opened by the page and suppressed (it would steal window focus). Use file_upload with the file input's ref/selector to attach files.";
@@ -15,6 +16,16 @@ async function resolveTargetCoordinate(
   ctx: ToolContext
 ): Promise<[number, number]> {
   const space = args.coordinate_space === "screenshot" ? "screenshot" : "viewport";
+  const frameIdArg = typeof args.frameId === "number" ? args.frameId : 0;
+  if (typeof args.selector === "string" && args.selector.trim()) {
+    try {
+      const pos = await ctx.tabs.resolveSelectorCoordinate(tabId, args.selector.trim(), frameIdArg);
+      return [pos.x, pos.y];
+    } catch (err) {
+      if (!(Array.isArray(args.coordinate) && args.coordinate.length === 2)) throw err;
+      // Fall through to the recorded coordinate.
+    }
+  }
   if (Array.isArray(args.coordinate) && args.coordinate.length === 2) {
     return ctx.cdp.resolveCoordinate(
       tabId,
@@ -27,7 +38,71 @@ async function resolveTargetCoordinate(
     const pos = await ctx.tabs.resolveElementCoordinate(tabId, args.ref.trim(), frameId);
     return [pos.x, pos.y];
   }
-  throw new Error("Either 'coordinate' [x, y] or 'ref' is required for this action.");
+  throw new Error("One of 'coordinate' [x, y], 'ref' or 'selector' is required for this action.");
+}
+
+interface ScreenMark {
+  ref: string;
+  role: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+async function collectMarks(tabId: number, ctx: ToolContext): Promise<ScreenMark[]> {
+  await ctx.tabs.ensureA11yScript(tabId, 0);
+  const res = await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] },
+    func: (max: number) =>
+      typeof window.__browsmeCollectMarks === "function" ? window.__browsmeCollectMarks(max) : [],
+    args: [80]
+  });
+  return (res[0]?.result as ScreenMark[] | undefined) ?? [];
+}
+
+/** Draw numbered boxes on the (already scaled) screenshot. */
+async function drawMarks(
+  base64: string,
+  format: "png" | "jpeg",
+  marks: ScreenMark[],
+  scale: number
+): Promise<string> {
+  if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap !== "function" || marks.length === 0) {
+    return base64;
+  }
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const bitmap = await createImageBitmap(new Blob([bytes], { type: `image/${format}` }));
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const g = canvas.getContext("2d")!;
+  g.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const palette = ["#ff2d55", "#007aff", "#34c759", "#ff9500", "#af52de", "#00c7be"];
+  g.font = "bold 12px system-ui, sans-serif";
+  g.textBaseline = "top";
+  marks.forEach((m, i) => {
+    const color = palette[i % palette.length]!;
+    const x = m.x * scale;
+    const y = m.y * scale;
+    g.strokeStyle = color;
+    g.lineWidth = 2;
+    g.strokeRect(x, y, m.width * scale, m.height * scale);
+    const label = String(i + 1);
+    const w = g.measureText(label).width + 6;
+    const ly = y >= 16 ? y - 16 : y;
+    g.fillStyle = color;
+    g.fillRect(x, ly, w, 16);
+    g.fillStyle = "#ffffff";
+    g.fillText(label, x + 3, ly + 2);
+  });
+  const blob = await canvas.convertToBlob({ type: `image/${format}`, quality: 0.85 });
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let out = "";
+  for (let i = 0; i < buf.length; i += 0x8000) out += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return btoa(out);
 }
 
 async function captureAndStore(
@@ -40,8 +115,10 @@ async function captureAndStore(
     actionDesc?: string;
     actionType?: string;
     coordinate?: [number, number];
+    annotate?: boolean;
   }
 ): Promise<ToolResult> {
+  const marks = options.annotate ? await collectMarks(tabId, ctx).catch(() => [] as ScreenMark[]) : [];
   await ctx.indicators.hideForCapture(tabId);
   try {
     const shot = await ctx.cdp.captureScreenshot(tabId, {
@@ -49,6 +126,9 @@ async function captureAndStore(
       clip: options.clip,
       fullPage: options.fullPage
     });
+    if (marks.length > 0) {
+      shot.base64 = await drawMarks(shot.base64, shot.format, marks, shot.scale).catch(() => shot.base64);
+    }
     const saved = ctx.images.save({
       base64: shot.base64,
       format: shot.format,
@@ -81,8 +161,15 @@ async function captureAndStore(
     return {
       success: true,
       imageId: saved.id,
-      output: `Captured ${shot.width}x${shot.height} ${shot.format.toUpperCase()} (viewport ${shot.viewportWidth}x${shot.viewportHeight}, scale ${shot.scale.toFixed(2)}, imageId: ${saved.id}).`,
+      output:
+        `Captured ${shot.width}x${shot.height} ${shot.format.toUpperCase()} (viewport ${shot.viewportWidth}x${shot.viewportHeight}, scale ${shot.scale.toFixed(2)}, imageId: ${saved.id}).` +
+        (marks.length
+          ? `\nMarks (use ref to act):\n${marks
+              .map((m, i) => `[${i + 1}] ${m.ref} ${m.role}${m.name ? ` "${m.name}"` : ""}`)
+              .join("\n")}`
+          : ""),
       data: {
+        ...(marks.length ? { marks: marks.map((m, i) => ({ mark: i + 1, ...m })) } : {}),
         imageId: saved.id,
         width: shot.width,
         height: shot.height,
@@ -148,9 +235,13 @@ export async function handleComputer(
 
   if (action === "screenshot") {
     let clip: { x: number; y: number; width: number; height: number } | undefined;
-    if (typeof args.ref === "string" && args.ref.trim()) {
+    const hasRef = typeof args.ref === "string" && args.ref.trim();
+    const hasSelector = typeof args.selector === "string" && args.selector.trim();
+    if (hasRef || hasSelector) {
       const frameId = typeof args.frameId === "number" ? args.frameId : 0;
-      const pos = await ctx.tabs.resolveElementCoordinate(tabId, args.ref.trim(), frameId);
+      const pos = hasRef
+        ? await ctx.tabs.resolveElementCoordinate(tabId, String(args.ref).trim(), frameId)
+        : await ctx.tabs.resolveSelectorCoordinate(tabId, String(args.selector).trim(), frameId);
       clip = {
         x: Math.max(0, Math.round(pos.x - pos.width / 2)),
         y: Math.max(0, Math.round(pos.y - pos.height / 2)),
@@ -162,8 +253,9 @@ export async function handleComputer(
       scale: typeof args.scale === "number" ? args.scale : 1,
       clip,
       fullPage: Boolean(args.fullPage) && !clip,
+      annotate: Boolean(args.annotate) && !clip && !args.fullPage,
       actionType: "screenshot",
-      actionDesc: clip ? `Screenshot ${args.ref}` : args.fullPage ? "Full Page Screenshot" : "Screenshot"
+      actionDesc: clip ? `Screenshot ${args.ref ?? args.selector}` : args.fullPage ? "Full Page Screenshot" : "Screenshot"
     });
   }
 
@@ -190,19 +282,24 @@ export async function handleComputer(
   }
 
   if (action === "scroll_to") {
-    if (typeof args.ref !== "string" || !args.ref.trim()) {
+    const refArg = typeof args.ref === "string" ? args.ref.trim() : "";
+    const selArg = typeof args.selector === "string" ? args.selector.trim() : "";
+    if (!refArg && !selArg) {
       return {
         success: false,
-        error: "'ref' is required for scroll_to.",
+        error: "'ref' or 'selector' is required for scroll_to.",
         errorCode: "invalid_arguments"
       };
     }
     const frameId = typeof args.frameId === "number" ? args.frameId : 0;
-    const pos = await ctx.tabs.resolveElementCoordinate(tabId, args.ref.trim(), frameId);
-    await ctx.indicators.moveCursor(tabId, pos.x, pos.y, { label: `Scroll to ${args.ref}` });
+    const pos = refArg
+      ? await ctx.tabs.resolveElementCoordinate(tabId, refArg, frameId)
+      : await ctx.tabs.resolveSelectorCoordinate(tabId, selArg, frameId);
+    const label = refArg || selArg;
+    await ctx.indicators.moveCursor(tabId, pos.x, pos.y, { label: `Scroll to ${label}` });
     return {
       success: true,
-      output: `Scrolled '${args.ref}' into view at (${pos.x}, ${pos.y}).`,
+      output: `Scrolled '${label}' into view at (${pos.x}, ${pos.y}).`,
       data: { x: pos.x, y: pos.y }
     };
   }
@@ -245,7 +342,7 @@ export async function handleComputer(
 
     await ctx.indicators.moveCursor(tabId, x, y, {
       pressed: !isMoveOnly,
-      label: action.replace(/_/g, " ")
+      label: describeToolAction("computer", { action })
     });
     await ctx.indicators.dodgeForPointer(tabId, { x, y });
 
@@ -253,7 +350,9 @@ export async function handleComputer(
       action === "left_click" ||
       action === "double_click" ||
       action === "middle_click";
-    const intercept = shouldInterceptPopups ? await startClickInterception(tabId) : null;
+    const intercept = shouldInterceptPopups
+      ? await startClickInterception(tabId, (since) => ctx.cdp.getWindowOpensSince(tabId, since))
+      : null;
     let openedTabs: Awaited<ReturnType<typeof finishClickInterception>> = [];
 
     let fileChooserBlocked = false;
@@ -356,7 +455,7 @@ export async function handleComputer(
 
     await ctx.indicators.moveCursor(tabId, sx, sy, { pressed: true, label: "Drag" });
     await ctx.indicators.dodgeForPointer(tabId, { x: sx, y: sy });
-    await ctx.cdp.drag(tabId, sx, sy, ex, ey, modifiers);
+    const dragRes = await ctx.cdp.drag(tabId, sx, sy, ex, ey, modifiers);
     await ctx.indicators.moveCursor(tabId, ex, ey, { pressed: true, label: "Drop" });
 
     if (ctx.gifRecorder.isRecordingForTab(tabId)) {
@@ -379,8 +478,8 @@ export async function handleComputer(
 
     return {
       success: true,
-      output: `Dragged from (${sx}, ${sy}) to (${ex}, ${ey}).`,
-      data: { start: [sx, sy], end: [ex, ey] }
+      output: `Dragged from (${sx}, ${sy}) to (${ex}, ${ey})${dragRes.html5 ? " (HTML5 drag-and-drop)" : ""}.`,
+      data: { start: [sx, sy], end: [ex, ey], html5: dragRes.html5 }
     };
   }
 

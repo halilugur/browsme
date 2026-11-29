@@ -1,0 +1,17 @@
+{
+  "extName": {
+    "message": "Browsme"
+  },
+  "extDescription": {
+    "message": "Local Chrome MV3 browser automation with Native/WebSocket bridge, CDP control, DOM & a11y tools, diagnostics, and GIF recording."
+  },
+  "actionTitle": {
+    "message": "Open Browsme"
+  },
+  "cmdToggleSidePanel": {
+    "message": "Toggle Browsme side panel"
+  },
+  "cmdStopAgent": {
+    "message": "Stop active Browsme automation"
+  }
+}

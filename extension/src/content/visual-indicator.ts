@@ -1,4 +1,4 @@
-export {};
+import { t } from "../ui/i18n.js";
 
 declare global {
   interface Window {
@@ -29,6 +29,7 @@ declare global {
   let cursorLabelEl: HTMLDivElement | null = null;
 
   let active = false;
+  let paused = false;
   let staticActive = false;
   let hiddenForCapture = false;
   let cursorMoved = false;
@@ -281,6 +282,10 @@ declare global {
         color: #fff;
         font-weight: 600;
       }
+      #browsme-pill #browsme-pause-btn {
+        background: rgba(245, 165, 36, 0.9);
+        color: #1b1300;
+      }
       #browsme-pill #browsme-stop-btn:hover {
         background: #b91c1c;
       }
@@ -394,12 +399,12 @@ declare global {
       dot.id = "browsme-pill-dot";
       const words = document.createElement("span");
       words.id = "browsme-pill-words";
-      words.dataset.words = "Browsme is active";
+      words.dataset.words = t("Browsme is active");
 
       const moveBtn = document.createElement("button");
       moveBtn.type = "button";
       moveBtn.textContent = "↕";
-      moveBtn.title = "Move banner top/bottom";
+      moveBtn.title = t("Move banner top/bottom");
       moveBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         pillPosition = pillPosition === "top" ? "bottom" : "top";
@@ -409,13 +414,23 @@ declare global {
       const stopBtn = document.createElement("button");
       stopBtn.type = "button";
       stopBtn.id = "browsme-stop-btn";
-      stopBtn.textContent = "Stop";
+      stopBtn.textContent = t("Stop");
       stopBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         chrome.runtime.sendMessage({ type: "STOP_AGENT" }).catch(() => {});
       });
 
-      pillEl.append(dot, words, moveBtn, stopBtn);
+      const pauseBtn = document.createElement("button");
+      pauseBtn.type = "button";
+      pauseBtn.id = "browsme-pause-btn";
+      pauseBtn.textContent = paused ? t("Resume") : t("Take over");
+      pauseBtn.title = t("Pause the agent so you can use this page; resume to hand control back");
+      pauseBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        chrome.runtime.sendMessage({ type: paused ? "RESUME_AGENT" : "PAUSE_AGENT" }).catch(() => {});
+      });
+
+      pillEl.append(dot, words, moveBtn, pauseBtn, stopBtn);
       root.appendChild(pillEl);
     }
     if (!cursorLayer && showCursor) {
@@ -520,7 +535,7 @@ declare global {
     buildElements();
     if (pillEl && opts?.bannerText) {
       const words = pillEl.querySelector("#browsme-pill-words") as HTMLSpanElement | null;
-      if (words) words.dataset.words = opts.bannerText;
+      if (words) words.dataset.words = opts.bannerText.replace(/^(Browsme · )(.+)$/, (_m, p: string, l: string) => p + t(l));
     }
     applyVisibility();
   }
@@ -561,11 +576,11 @@ declare global {
       const dot = document.createElement("span");
       dot.id = "browsme-pill-dot";
       const label = document.createElement("span");
-      label.textContent = "Browsme is active in this tab group";
+      label.textContent = t("Browsme is active in this tab group");
 
       const goBtn = document.createElement("button");
       goBtn.type = "button";
-      goBtn.textContent = "Go to tab";
+      goBtn.textContent = t("Go to tab");
       goBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         chrome.runtime.sendMessage({ type: "SWITCH_TO_MAIN_TAB" }).catch(() => {});
@@ -574,7 +589,7 @@ declare global {
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
       dismissBtn.textContent = "×";
-      dismissBtn.title = "Dismiss";
+      dismissBtn.title = t("Dismiss");
       dismissBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         chrome.runtime.sendMessage({ type: "DISMISS_STATIC_INDICATOR_FOR_GROUP" }).catch(() => {});
@@ -633,7 +648,7 @@ declare global {
 
     if (cursorLabelEl) {
       if (showLabels && msg.label) {
-        currentLabel = msg.label;
+        currentLabel = t(msg.label);
         cursorLabelEl.dataset.words = currentLabel;
         cursorLabelEl.dataset.spent = "false";
         if (labelTimer) clearTimeout(labelTimer);
@@ -664,6 +679,16 @@ declare global {
 
     if (msg.type === "SHOW_AGENT_INDICATORS") {
       showIndicators(msg.options);
+      sendResponse({ success: true });
+      return false;
+    }
+    if (msg.type === "SET_AGENT_PAUSED") {
+      paused = Boolean(msg.paused);
+      const btn = pillEl?.querySelector("#browsme-pause-btn") as HTMLButtonElement | null;
+      if (btn) btn.textContent = paused ? t("Resume") : t("Take over");
+      const words = pillEl?.querySelector("#browsme-pill-words") as HTMLSpanElement | null;
+      if (words && paused) words.dataset.words = t("Paused — you have control");
+      if (glowEl) glowEl.style.filter = paused ? "grayscale(1) opacity(0.5)" : "";
       sendResponse({ success: true });
       return false;
     }

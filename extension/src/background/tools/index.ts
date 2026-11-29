@@ -16,8 +16,12 @@ import type { ShortcutManager } from "../shortcuts.js";
 import type { TabManager } from "../tabs.js";
 import type { WorkflowRecorderManager } from "../workflowRecorder.js";
 import { handleBrowserBatch } from "./batch.js";
+import { describeToolAction } from "./labels.js";
+
+export { describeToolAction };
 import {
   handleBookmarksManage,
+  handleClipboard,
   handleCookiesManage,
   handleDownloadsManage,
   handleHistorySearch,
@@ -93,6 +97,7 @@ const HANDLERS: Record<string, ToolHandler> = {
   downloads_manage: handleDownloadsManage,
   history_search: handleHistorySearch,
   bookmarks_manage: handleBookmarksManage,
+  clipboard: handleClipboard,
   shortcuts_list: handleShortcutsList,
   shortcuts_execute: handleShortcutsExecute,
   shortcuts_save: handleShortcutsSave,
@@ -101,7 +106,8 @@ const HANDLERS: Record<string, ToolHandler> = {
   workflow_recorder: handleWorkflowRecorder
 };
 
-const MAX_LOGS = 100;
+const MAX_LOGS = 200;
+const LOGS_STORAGE_KEY = "browsme_execution_logs";
 
 // Tools that act on browser-wide state (or only orchestrate other tools) do not
 // get page overlays; everything that touches a page shows glow/cursor/banner.
@@ -114,6 +120,7 @@ const NON_PAGE_TOOLS = new Set([
   "downloads_manage",
   "history_search",
   "bookmarks_manage",
+  "clipboard",
   "shortcuts_list",
   "shortcuts_execute",
   "shortcuts_save",
@@ -123,51 +130,6 @@ const NON_PAGE_TOOLS = new Set([
   "browser_batch"
 ]);
 
-export function describeToolAction(toolName: string, args: Record<string, unknown>): string {
-  const action = typeof args.action === "string" ? args.action : "";
-  if (toolName === "computer") {
-    const labels: Record<string, string> = {
-      left_click: "Clicking",
-      right_click: "Right-clicking",
-      middle_click: "Middle-clicking",
-      double_click: "Double-clicking",
-      triple_click: "Triple-clicking",
-      left_click_drag: "Dragging",
-      mouse_move: "Moving pointer",
-      hover: "Hovering",
-      scroll: "Scrolling",
-      scroll_to: "Scrolling to element",
-      type: "Typing",
-      key: "Pressing keys",
-      hold_key: "Holding key",
-      wait: "Waiting",
-      screenshot: "Taking screenshot",
-      zoom: "Zooming screenshot"
-    };
-    return labels[action] ?? `computer ${action}`.trim();
-  }
-  const labels: Record<string, string> = {
-    navigate: "Navigating",
-    read_page: "Reading page",
-    find: "Finding element",
-    form_input: "Filling form",
-    get_page_text: "Reading text",
-    javascript_tool: "Running script",
-    extract_table: "Extracting table",
-    wait_for: "Waiting for page",
-    file_upload: "Uploading file",
-    upload_image: "Uploading image",
-    page_pdf: "Printing PDF",
-    emulate_device: "Emulating device",
-    read_console_messages: "Reading console",
-    read_network_requests: "Reading network",
-    read_network_response: "Reading response",
-    network_intercept: "Intercepting network",
-    handle_dialog: "Handling dialog",
-    storage_manage: "Reading storage"
-  };
-  return labels[toolName] ?? toolName;
-}
 
 export interface ToolRegistryDeps {
   cdp: CdpManager;
@@ -189,8 +151,83 @@ export class ToolRegistry {
   private idleHideTimer: ReturnType<typeof setTimeout> | null = null;
   private idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private onStateChange?: () => void;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private paused = false;
+  private resumeWaiters = new Set<() => void>();
 
   constructor(private deps: ToolRegistryDeps) {}
+
+  /**
+   * MV3 service workers are killed after ~30s idle, which used to wipe the
+   * Activity log. Logs live in chrome.storage.session (memory-only, cleared when
+   * the browser quits, never synced) so they survive worker restarts.
+   */
+  async restoreLogs(): Promise<void> {
+    const area = chrome.storage?.session;
+    if (!area?.get) return;
+    try {
+      const data = await area.get(LOGS_STORAGE_KEY);
+      const stored = data?.[LOGS_STORAGE_KEY];
+      if (Array.isArray(stored)) {
+        const known = new Set(this.logs.map((l) => l.id));
+        this.logs = [...this.logs, ...(stored as ToolExecutionLogEntry[]).filter((l) => !known.has(l.id))]
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, MAX_LOGS);
+        this.onStateChange?.();
+      }
+    } catch {
+      // storage.session unavailable
+    }
+  }
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  /** "Take over": the user gets control; agent tool calls queue until resume. */
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (!paused) {
+      for (const wake of this.resumeWaiters) wake();
+      this.resumeWaiters.clear();
+    }
+    void this.deps.indicators.setPaused(paused);
+    this.updateActionBadge();
+    this.onStateChange?.();
+  }
+
+  private waitWhilePaused(maxMs: number): Promise<boolean> {
+    if (!this.paused) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        this.resumeWaiters.delete(wake);
+        resolve(!this.paused);
+      }, maxMs);
+      this.resumeWaiters.add(wake);
+    });
+  }
+
+  clearLogs(): void {
+    this.logs = [];
+    this.schedulePersistLogs();
+    this.onStateChange?.();
+  }
+
+  private schedulePersistLogs(): void {
+    const area = chrome.storage?.session;
+    if (!area?.set || this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      void area.set({ [LOGS_STORAGE_KEY]: this.logs }).catch(() => {});
+      // Same-tick coalescing only: the worker can be killed at any moment, so a
+      // longer debounce loses the most recent entries.
+    }, 0);
+  }
 
   onChange(cb: () => void): void {
     this.onStateChange = cb;
@@ -218,6 +255,12 @@ export class ToolRegistry {
     const running = Array.from(this.activity.values()).filter((a) => a.source !== "sidepanel");
     const latest = running[running.length - 1];
     try {
+      if (this.paused) {
+        void action.setBadgeText({ text: "II" })?.catch?.(() => {});
+        void action.setBadgeBackgroundColor?.({ color: "#F5A524" })?.catch?.(() => {});
+        void action.setTitle?.({ title: "Browsme — paused (you have control)" })?.catch?.(() => {});
+        return;
+      }
       void action.setBadgeText({ text: latest ? "RUN" : "" })?.catch?.(() => {});
       if (latest) {
         void action.setBadgeBackgroundColor?.({ color: "#00B8C8" })?.catch?.(() => {});
@@ -283,6 +326,7 @@ export class ToolRegistry {
   }
 
   stopAll(): void {
+    this.setPaused(false);
     this.clearIdleHideTimer();
     this.clearIdleCloseTimer();
     for (const ctrl of this.activeControllers) {
@@ -296,11 +340,45 @@ export class ToolRegistry {
     this.onStateChange?.();
   }
 
+  /** Map an accessibility-tree ref (ax_N) into the page ref registry. */
+  private async bindAxRef(tabId: number, ref: string): Promise<void> {
+    const tagged = await this.deps.cdp.tagAxRef(tabId, ref).catch(() => false);
+    if (!tagged) {
+      throw new Error(`Accessibility ref '${ref}' no longer exists. Call read_page with source 'accessibility' again.`);
+    }
+    await this.deps.tabs.ensureA11yScript(tabId, 0);
+    await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [0] },
+      func: (r: string) => {
+        const sel = `[data-browsme-axref="${r}"]`;
+        const queue: Array<Document | ShadowRoot> = [document];
+        while (queue.length) {
+          const root = queue.shift()!;
+          const el = root.querySelector(sel);
+          if (el) {
+            el.removeAttribute("data-browsme-axref");
+            window.__browsmeElementMap ??= {};
+            window.__browsmeElementMap[r] = new WeakRef(el);
+            window.__browsmeElementReverseMap?.set(el, r);
+            return true;
+          }
+          for (const n of Array.from(root.querySelectorAll("*"))) {
+            const sr = (n as HTMLElement).shadowRoot;
+            if (sr) queue.push(sr);
+          }
+        }
+        return false;
+      },
+      args: [ref]
+    });
+  }
+
   private pushLog(entry: ToolExecutionLogEntry): void {
     this.logs.unshift(entry);
     if (this.logs.length > MAX_LOGS) {
       this.logs.length = MAX_LOGS;
     }
+    this.schedulePersistLogs();
     this.onStateChange?.();
   }
 
@@ -359,6 +437,19 @@ export class ToolRegistry {
       };
     }
 
+    if (this.paused && source !== "sidepanel") {
+      // Hold agent calls while the user has control (bounded, so bridge calls do
+      // not time out silently); the agent gets an explicit 'paused' error to retry.
+      const resumed = await this.waitWhilePaused(20_000);
+      if (!resumed) {
+        return {
+          success: false,
+          error: "The user has paused Browsme and taken control of the browser. Wait and retry this call later.",
+          errorCode: "paused"
+        };
+      }
+    }
+
     const settings = await this.deps.permissions.load();
     let targetTabId: number | undefined;
     let targetUrl: string | undefined =
@@ -376,7 +467,7 @@ export class ToolRegistry {
       }
     } else if (!NON_PAGE_TOOLS.has(toolName) || !targetUrl) {
       try {
-        const activeTab = await this.deps.tabs.resolveTabId(undefined, settings);
+        const activeTab = await this.deps.tabs.resolveTabId(undefined, settings, source);
         targetTabId = activeTab.id;
         // A destination URL (navigate) is what the permission policy must judge.
         targetUrl = targetUrl ?? activeTab.url;
@@ -441,6 +532,7 @@ export class ToolRegistry {
     try {
       const ctx: ToolContext = {
         ...this.deps,
+        tabs: this.deps.tabs.forLane(source),
         source,
         signal: controller.signal,
         executeTool: (name, args, s) => this.execute(name, args, s ?? source)
@@ -455,6 +547,14 @@ export class ToolRegistry {
         });
       });
       aborted.catch(() => {});
+      if (
+        targetTabId !== undefined &&
+        typeof rawArgs.ref === "string" &&
+        rawArgs.ref.startsWith("ax_") &&
+        (rawArgs.frameId === undefined || rawArgs.frameId === 0)
+      ) {
+        await this.bindAxRef(targetTabId, rawArgs.ref);
+      }
       const work = handler(rawArgs, ctx);
       work.catch(() => {});
       result = await Promise.race([work, aborted]);

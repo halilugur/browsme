@@ -18,9 +18,11 @@ export class OffscreenManager {
         url: "offscreen.html",
         reasons: [
           chrome.offscreen.Reason.AUDIO_PLAYBACK,
-          chrome.offscreen.Reason.BLOBS
+          chrome.offscreen.Reason.BLOBS,
+          chrome.offscreen.Reason.CLIPBOARD
         ],
-        justification: "Keep MV3 bridge alive, play notification audio, and render GIF exports"
+        justification:
+          "Keep MV3 bridge alive, play notification audio, render GIF exports, and read/write the clipboard for the clipboard tool"
       })
       .finally(() => {
         this.creating = null;
@@ -57,6 +59,15 @@ export class OffscreenManager {
       throw new Error(res?.error || "Offscreen GIF encoding failed.");
     }
     return res.result;
+  }
+
+  async clipboard(op: "read" | "write", text?: string): Promise<string> {
+    await this.ensureDocument();
+    const res = (await chrome.runtime.sendMessage({ type: "OFFSCREEN_CLIPBOARD", op, text })) as
+      | { success: boolean; text?: string; error?: string }
+      | undefined;
+    if (!res?.success) throw new Error(res?.error || "Clipboard access failed.");
+    return res.text ?? "";
   }
 
   async revokeBlobUrl(blobUrl: string): Promise<void> {

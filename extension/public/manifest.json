@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
-  "name": "Browsme",
+  "name": "__MSG_extName__",
   "version": "1.0.0",
   "minimum_chrome_version": "116",
-  "description": "Local Chrome MV3 browser automation with Native/WebSocket bridge, CDP control, DOM & a11y tools, diagnostics, and GIF recording.",
+  "default_locale": "en",
+  "description": "__MSG_extDescription__",
   "action": {
-    "default_title": "Open Browsme",
+    "default_title": "__MSG_actionTitle__",
     "default_icon": {
       "16": "icons/icon-16.png",
       "48": "icons/icon-48.png",
@@ -42,21 +43,23 @@
     "downloads",
     "cookies",
     "history",
-    "bookmarks"
+    "bookmarks",
+    "clipboardRead",
+    "clipboardWrite"
   ],
   "host_permissions": [
     "<all_urls>"
   ],
   "commands": {
     "toggle-side-panel": {
-      "description": "Toggle Browsme side panel",
+      "description": "__MSG_cmdToggleSidePanel__",
       "suggested_key": {
         "default": "Ctrl+E",
         "mac": "Command+E"
       }
     },
     "stop-agent": {
-      "description": "Stop active Browsme automation",
+      "description": "__MSG_cmdStopAgent__",
       "suggested_key": {
         "default": "Alt+Shift+S",
         "mac": "Alt+Shift+S"
@@ -65,13 +68,19 @@
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": [
+        "<all_urls>"
+      ],
       "all_frames": true,
       "run_at": "document_start",
-      "js": ["content/accessibility-tree.js"]
+      "js": [
+        "content/accessibility-tree.js"
+      ]
     },
     {
-      "matches": ["<all_urls>"],
+      "matches": [
+        "<all_urls>"
+      ],
       "all_frames": false,
       "run_at": "document_idle",
       "js": [
@@ -86,7 +95,9 @@
   },
   "web_accessible_resources": [
     {
-      "matches": ["<all_urls>"],
+      "matches": [
+        "<all_urls>"
+      ],
       "resources": [
         "gif_viewer.html",
         "sounds/notification.mp3"

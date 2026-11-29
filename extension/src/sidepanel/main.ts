@@ -15,6 +15,7 @@ import {
   type ToolResult
 } from "@browsme/shared";
 import { brandLogoSvg, icon } from "../ui/icons.js";
+import { t as tl } from "../ui/i18n.js";
 
 type MainTab = "tools" | "inspector" | "flows" | "activity";
 type InspectorTab = "tabs" | "console" | "network" | "dialogs";
@@ -56,8 +57,14 @@ interface UiState {
   schedRunAt: string;
 }
 
+const initialTab: MainTab = (["tools", "inspector", "flows", "activity"] as const).includes(
+  location.hash.slice(1) as MainTab
+)
+  ? (location.hash.slice(1) as MainTab)
+  : "tools";
+
 const state: UiState = {
-  activeTab: "tools",
+  activeTab: initialTab,
   inspectorTab: "tabs",
   snapshot: null,
   tabs: [],
@@ -291,7 +298,7 @@ function renderTopBar(): HTMLElement {
     ? `Native Host (${nativeState})\n${nativeErr}`
     : nativeHttpUrl
       ? `Native Host (${nativeState}) · ${nativeHttpUrl}`
-      : `Native Host: ${nativeState} (click to ping)`;
+      : tl("Native Host: {state} (click to ping)", { state: nativeState });
 
   const nativePill = el(
     "button",
@@ -329,7 +336,7 @@ function renderTopBar(): HTMLElement {
 
   const gearBtn = el(
     "button",
-    { class: "btn-icon-sm btn-ghost", title: "Open Settings" },
+    { class: "btn-icon-sm btn-ghost", title: tl("Open Settings") },
     icon("settings", 14)
   );
   gearBtn.addEventListener("click", () => {
@@ -345,7 +352,7 @@ function renderTopBar(): HTMLElement {
     el("div", { class: "status-group" }, nativePill, ...(showWsPill ? [wsPill] : []), gearBtn)
   );
 
-  const tabSelect = el("select", { class: "tab-select", "aria-label": "Target tab" });
+  const tabSelect = el("select", { class: "tab-select", "aria-label": tl("Target tab") });
   for (const t of state.tabs) {
     let host = "";
     try {
@@ -366,22 +373,22 @@ function renderTopBar(): HTMLElement {
 
   const refreshBtn = el(
     "button",
-    { class: "btn-icon", title: "Refresh tabs" },
+    { class: "btn-icon", title: tl("Refresh tabs") },
     icon("refresh", 13)
   );
   refreshBtn.addEventListener("click", () => void refreshAll());
 
   const shotBtn = el(
     "button",
-    { class: "btn-sm btn-primary", style: "height:30px;", title: "Capture screenshot" },
+    { class: "btn-sm btn-primary", style: "height:30px;", title: tl("Capture screenshot") },
     icon("camera", 13),
-    "Capture"
+    tl("Capture")
   );
   shotBtn.addEventListener("click", () => void quickScreenshot());
 
   const stopBtn = el(
     "button",
-    { class: "btn-icon btn-danger", title: "Stop running automation" },
+    { class: "btn-icon btn-danger", title: tl("Stop running automation") },
     icon("stop", 12)
   );
   stopBtn.addEventListener("click", async () => {
@@ -435,18 +442,38 @@ function renderActivityStrip(): HTMLElement {
     const tab = state.tabs.find((t) => t.id === latest.tabId);
     const where =
       latest.tabId !== undefined
-        ? ` · tab #${latest.tabId}${tab?.title ? ` (${tab.title.slice(0, 28)})` : ""}`
+        ? tl(" · tab #{id}{title}", { id: latest.tabId, title: tab?.title ? ` (${tab.title.slice(0, 28)})` : "" })
         : "";
     const extra = running.length > 1 ? ` +${running.length - 1}` : "";
-    text = `Agent active: ${latest.label}${where} · ${formatAgo(Date.now() - latest.startedAt)} · via ${latest.source}${extra}`;
+    text = tl("Agent active: {label}{where} · {ago} · via {source}{extra}", {
+      label: tl(latest.label),
+      where,
+      ago: formatAgo(Date.now() - latest.startedAt),
+      source: latest.source,
+      extra
+    });
   } else if (snap?.lastActivityAt) {
-    text = `Agent idle · last action ${formatAgo(Date.now() - snap.lastActivityAt)} ago`;
+    text = tl("Agent idle · last action {ago} ago", { ago: formatAgo(Date.now() - snap.lastActivityAt) });
   } else {
-    text = "Agent idle · no actions yet in this session";
+    text = tl("Agent idle · no actions yet in this session");
+  }
+  if (snap?.agentPaused) {
+    strip.setAttribute("data-paused", "true");
+    text = tl("Paused — you have control. Agent calls wait until you resume.");
   }
   strip.append(el("span", { class: "activity-dot" }), el("span", { class: "activity-text", title: text }, text));
+  const pauseBtn = el(
+    "button",
+    { class: "activity-go", title: snap?.agentPaused ? tl("Hand control back to the agent") : tl("Pause the agent and take control") },
+    snap?.agentPaused ? tl("Resume") : tl("Take over")
+  );
+  pauseBtn.addEventListener("click", async () => {
+    await sendMsg({ type: snap?.agentPaused ? "RESUME_AGENT" : "PAUSE_AGENT" });
+    await refreshAll();
+  });
+  strip.append(pauseBtn);
   if (latest?.tabId !== undefined) {
-    const goBtn = el("button", { class: "activity-go", title: "Show the tab the agent is working in" }, "Show");
+    const goBtn = el("button", { class: "activity-go", title: tl("Show the tab the agent is working in") }, tl("Show"));
     const targetTabId = latest.tabId;
     goBtn.addEventListener("click", async () => {
       await sendMsg({
@@ -504,10 +531,10 @@ setInterval(() => {
 function renderTabsBar(): HTMLElement {
   const pendingCount = state.snapshot?.pendingPermissions.length ?? 0;
   const items: Array<{ id: MainTab; label: string; count?: number }> = [
-    { id: "tools", label: "Tools", count: TOOL_DEFINITIONS.length },
-    { id: "inspector", label: "Inspect" },
-    { id: "flows", label: "Flows" },
-    { id: "activity", label: "Activity", count: pendingCount > 0 ? pendingCount : undefined }
+    { id: "tools", label: tl("Tools"), count: TOOL_DEFINITIONS.length },
+    { id: "inspector", label: tl("Inspect") },
+    { id: "flows", label: tl("Flows") },
+    { id: "activity", label: tl("Activity"), count: pendingCount > 0 ? pendingCount : undefined }
   ];
 
   const seg = el("div", { class: "segmented" });
@@ -535,7 +562,7 @@ function renderToolsTab(): HTMLElement {
 
   const pending = state.snapshot?.pendingPermissions ?? [];
   if (pending.length > 0) {
-    const reviewBtn = el("button", { class: "btn-sm btn-primary" }, "Review");
+    const reviewBtn = el("button", { class: "btn-sm btn-primary" }, tl("Review"));
     reviewBtn.addEventListener("click", () => {
       state.activeTab = "activity";
       render();
@@ -547,7 +574,7 @@ function renderToolsTab(): HTMLElement {
         el(
           "div",
           { class: "row-top" },
-          el("span", { class: "card-title" }, icon("shield", 14), `${pending.length} approval waiting`),
+          el("span", { class: "card-title" }, icon("shield", 14), tl("{n} approval waiting", { n: pending.length })),
           reviewBtn
         )
       )
@@ -558,7 +585,7 @@ function renderToolsTab(): HTMLElement {
   const searchInput = el("input", {
     type: "search",
     class: "search-input",
-    placeholder: `Search ${TOOL_DEFINITIONS.length} tools...`,
+    placeholder: tl("Search {n} tools...", { n: TOOL_DEFINITIONS.length }),
     value: state.toolSearch
   });
   searchInput.addEventListener("input", () => {
@@ -599,7 +626,7 @@ function renderToolsTab(): HTMLElement {
   const collapseBtn = el(
     "button",
     { class: "btn-sm btn-ghost" },
-    state.toolPickerOpen ? "Hide list" : "Browse"
+    state.toolPickerOpen ? tl("Hide list") : tl("Browse")
   );
   collapseBtn.addEventListener("click", () => {
     state.toolPickerOpen = !state.toolPickerOpen;
@@ -612,7 +639,7 @@ function renderToolsTab(): HTMLElement {
     el(
       "div",
       { class: "card-header" },
-      el("span", { class: "card-title" }, icon("sliders", 14), "Tool Catalog"),
+      el("span", { class: "card-title" }, icon("sliders", 14), tl("Tool Catalog")),
       collapseBtn
     ),
     el("div", { class: "search-wrap" }, el("span", { class: "search-icon" }, icon("search", 13)), searchInput),
@@ -637,7 +664,7 @@ function renderToolsTab(): HTMLElement {
       list.append(row);
     }
     if (filtered.length === 0) {
-      list.append(el("div", { class: "empty-state" }, "No tools match your search."));
+      list.append(el("div", { class: "empty-state" }, tl("No tools match your search.")));
     }
     catalogCard.append(list);
   }
@@ -646,7 +673,7 @@ function renderToolsTab(): HTMLElement {
 
   // Runner Card
   const def = getSelectedToolDef();
-  const formBtn = el("button", { class: !state.rawJsonMode ? "active" : "" }, "Form");
+  const formBtn = el("button", { class: !state.rawJsonMode ? "active" : "" }, tl("Form"));
   formBtn.addEventListener("click", () => {
     state.rawJsonMode = false;
     render();
@@ -719,7 +746,7 @@ function renderToolsTab(): HTMLElement {
       let control: HTMLElement;
       if (prop.enum) {
         const sel = el("select");
-        sel.append(el("option", { value: "" }, "Select option..."));
+        sel.append(el("option", { value: "" }, tl("Select option...")));
         for (const optVal of prop.enum) {
           const opt = el("option", { value: optVal }, optVal);
           if (state.formValues[key] === optVal) opt.selected = true;
@@ -752,7 +779,7 @@ function renderToolsTab(): HTMLElement {
     "button",
     { class: "btn-md btn-primary", style: "width:100%;" },
     icon("play", 13),
-    state.runningTool ? "Running..." : `Run ${def.name}`
+    state.runningTool ? tl("Running...") : tl("Run {name}", { name: def.name })
   );
   runBtn.disabled = state.runningTool;
   runBtn.addEventListener("click", () => void runSelectedTool());
@@ -772,7 +799,7 @@ function renderToolsTab(): HTMLElement {
       "button",
       { class: "btn-sm" },
       icon(state.copiedResult ? "check" : "copy", 12),
-      state.copiedResult ? "Copied" : "Copy"
+      state.copiedResult ? tl("Copied") : tl("Copy")
     );
     copyBtn.addEventListener("click", () => {
       void navigator.clipboard.writeText(
@@ -802,7 +829,7 @@ function renderToolsTab(): HTMLElement {
         const wrap = el("div", { class: "shot-wrap" });
         const img = el("img", {
           src: `data:${imgData.mimeType};base64,${imgData.data}`,
-          alt: "Captured browser viewport"
+          alt: tl("Captured browser viewport")
         });
         const vpW = Number(
           (res.data as { viewportWidth?: number })?.viewportWidth || imgData.width || 1280
@@ -810,7 +837,7 @@ function renderToolsTab(): HTMLElement {
         const vpH = Number(
           (res.data as { viewportHeight?: number })?.viewportHeight || imgData.height || 800
         );
-        const hud = el("div", { class: "shot-hud" }, state.hoverCoord || "Click image to copy [x, y]");
+        const hud = el("div", { class: "shot-hud" }, state.hoverCoord || tl("Click image to copy [x, y]"));
 
         img.addEventListener("mousemove", (ev) => {
           const rect = img.getBoundingClientRect();
@@ -822,7 +849,7 @@ function renderToolsTab(): HTMLElement {
           const rect = img.getBoundingClientRect();
           const x = Math.round(((ev.clientX - rect.left) / rect.width) * vpW);
           const y = Math.round(((ev.clientY - rect.top) / rect.height) * vpH);
-          hud.textContent = `Copied [${x}, ${y}]`;
+          hud.textContent = tl("Copied [{x}, {y}]", { x, y });
           void navigator.clipboard.writeText(`[${x}, ${y}]`);
         });
         wrap.append(img, hud);
@@ -831,8 +858,8 @@ function renderToolsTab(): HTMLElement {
     }
 
     const textOut = res.success
-      ? res.output || JSON.stringify(res.data, null, 2) || "Completed"
-      : res.error || "Unknown error";
+      ? res.output || JSON.stringify(res.data, null, 2) || tl("Completed")
+      : res.error || tl("Unknown error");
     resultCard.append(el("pre", { class: "output-box" }, textOut));
 
     if (res.data && res.output) {
@@ -842,7 +869,7 @@ function renderToolsTab(): HTMLElement {
           el(
             "details",
             {},
-            el("summary", { class: "muted", style: "cursor:pointer;font-size:11px;" }, "Structured payload"),
+            el("summary", { class: "muted", style: "cursor:pointer;font-size:11px;" }, tl("Structured payload")),
             el("pre", { class: "output-box", style: "margin-top:6px;" }, jsonStr)
           )
         );
@@ -858,10 +885,10 @@ function renderToolsTab(): HTMLElement {
 function renderInspectorTab(): HTMLElement {
   const container = el("div", { class: "panel-body" });
   const subTabs: Array<{ id: InspectorTab; label: string }> = [
-    { id: "tabs", label: "Tabs" },
-    { id: "console", label: "Console" },
-    { id: "network", label: "Network" },
-    { id: "dialogs", label: "Dialogs" }
+    { id: "tabs", label: tl("Tabs") },
+    { id: "console", label: tl("Console") },
+    { id: "network", label: tl("Network") },
+    { id: "dialogs", label: tl("Dialogs") }
   ];
 
   const chips = el("div", { class: "chip-scroll", style: "flex:1;" });
@@ -878,13 +905,13 @@ function renderInspectorTab(): HTMLElement {
     chips.append(c);
   }
 
-  const refreshBtn = el("button", { class: "btn-icon-sm", title: "Refresh" }, icon("refresh", 12));
+  const refreshBtn = el("button", { class: "btn-icon-sm", title: tl("Refresh") }, icon("refresh", 12));
   refreshBtn.addEventListener("click", () => void refreshInspectorData());
 
   container.append(el("div", { class: "row-top" }, chips, refreshBtn));
 
   if (state.inspectorTab === "tabs") {
-    const newTabBtn = el("button", { class: "btn-sm btn-primary" }, icon("plus", 12), "New Tab");
+    const newTabBtn = el("button", { class: "btn-sm btn-primary" }, icon("plus", 12), tl("New Tab"));
     newTabBtn.addEventListener("click", async () => {
       await sendMsg({
         type: "EXECUTE_TOOL",
@@ -897,7 +924,7 @@ function renderInspectorTab(): HTMLElement {
 
     const list = el("div", { class: "row-list" });
     for (const t of state.tabs) {
-      const focusBtn = el("button", { class: "btn-icon-sm", title: "Focus tab" }, icon("eye", 12));
+      const focusBtn = el("button", { class: "btn-icon-sm", title: tl("Focus tab") }, icon("eye", 12));
       focusBtn.addEventListener("click", async () => {
         await sendMsg({
           type: "EXECUTE_TOOL",
@@ -910,7 +937,7 @@ function renderInspectorTab(): HTMLElement {
         await refreshInspectorData();
       });
 
-      const closeBtn = el("button", { class: "btn-icon-sm btn-danger", title: "Close tab" }, icon("close", 12));
+      const closeBtn = el("button", { class: "btn-icon-sm btn-danger", title: tl("Close tab") }, icon("close", 12));
       closeBtn.addEventListener("click", async () => {
         await sendMsg({
           type: "EXECUTE_TOOL",
@@ -932,7 +959,7 @@ function renderInspectorTab(): HTMLElement {
               "span",
               { style: "font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" },
               el("span", { class: "mono muted", style: "margin-right:5px;" }, `#${t.id}`),
-              t.title || "Untitled"
+              t.title || tl("Untitled")
             ),
             el("div", { style: "display:flex;gap:4px;flex-shrink:0;" }, focusBtn, closeBtn)
           ),
@@ -944,7 +971,7 @@ function renderInspectorTab(): HTMLElement {
     const framesBox = el(
       "div",
       { class: "card" },
-      el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("tabs", 14), `Frames (#${state.selectedTabId ?? "-"})`)),
+      el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("tabs", 14), tl("Frames (#{id})", { id: state.selectedTabId ?? "-" }))),
       ...(state.frames.length
         ? state.frames.map((f) =>
             el(
@@ -953,20 +980,20 @@ function renderInspectorTab(): HTMLElement {
               `frame=${f.frameId} parent=${f.parentFrameId} · ${f.url}`
             )
           )
-        : [el("div", { class: "empty-state" }, "Select refresh to inspect frames.")])
+        : [el("div", { class: "empty-state" }, tl("Select refresh to inspect frames."))])
     );
 
     container.append(
       el(
         "div",
         { class: "card" },
-        el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("tabs", 14), `Open Tabs (${state.tabs.length})`), newTabBtn),
+        el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("tabs", 14), tl("Open Tabs ({n})", { n: state.tabs.length })), newTabBtn),
         list
       ),
       framesBox
     );
   } else if (state.inspectorTab === "console") {
-    const clearBtn = el("button", { class: "btn-sm" }, icon("trash", 12), "Clear");
+    const clearBtn = el("button", { class: "btn-sm" }, icon("trash", 12), tl("Clear"));
     clearBtn.addEventListener("click", async () => {
       if (state.selectedTabId !== undefined) {
         await sendMsg({ type: "CLEAR_CONSOLE", tabId: state.selectedTabId });
@@ -975,7 +1002,7 @@ function renderInspectorTab(): HTMLElement {
     });
     const filter = el("input", {
       type: "search",
-      placeholder: "Filter console output...",
+      placeholder: tl("Filter console output..."),
       value: state.consoleFilter
     });
     filter.addEventListener("input", () => {
@@ -1015,11 +1042,11 @@ function renderInspectorTab(): HTMLElement {
                   )
               )
             ]
-          : [el("div", { class: "empty-state" }, icon("terminal", 18), "No console messages captured on this tab.")])
+          : [el("div", { class: "empty-state" }, icon("terminal", 18), tl("No console messages captured on this tab."))])
       )
     );
   } else if (state.inspectorTab === "network") {
-    const clearBtn = el("button", { class: "btn-sm" }, icon("trash", 12), "Clear");
+    const clearBtn = el("button", { class: "btn-sm" }, icon("trash", 12), tl("Clear"));
     clearBtn.addEventListener("click", async () => {
       if (state.selectedTabId !== undefined) {
         await sendMsg({ type: "CLEAR_NETWORK", tabId: state.selectedTabId });
@@ -1028,7 +1055,7 @@ function renderInspectorTab(): HTMLElement {
     });
     const filter = el("input", {
       type: "search",
-      placeholder: "Filter request URL...",
+      placeholder: tl("Filter request URL..."),
       value: state.networkFilter
     });
     filter.addEventListener("input", () => {
@@ -1075,16 +1102,16 @@ function renderInspectorTab(): HTMLElement {
                   })
               )
             ]
-          : [el("div", { class: "empty-state" }, icon("network", 18), "No network requests captured on this tab.")])
+          : [el("div", { class: "empty-state" }, icon("network", 18), tl("No network requests captured on this tab."))])
       )
     );
   } else if (state.inspectorTab === "dialogs") {
     const list = el("div", { class: "row-list" });
     if (state.dialogs.length === 0) {
-      list.append(el("div", { class: "empty-state" }, icon("dialog", 18), "No open JavaScript dialog on this tab."));
+      list.append(el("div", { class: "empty-state" }, icon("dialog", 18), tl("No open JavaScript dialog on this tab.")));
     } else {
       for (const d of state.dialogs) {
-        const acceptBtn = el("button", { class: "btn-sm btn-primary" }, icon("check", 12), "Accept");
+        const acceptBtn = el("button", { class: "btn-sm btn-primary" }, icon("check", 12), tl("Accept"));
         acceptBtn.addEventListener("click", async () => {
           await sendMsg({
             type: "EXECUTE_TOOL",
@@ -1094,7 +1121,7 @@ function renderInspectorTab(): HTMLElement {
           });
           await refreshInspectorData();
         });
-        const dismissBtn = el("button", { class: "btn-sm btn-danger" }, icon("close", 12), "Dismiss");
+        const dismissBtn = el("button", { class: "btn-sm btn-danger" }, icon("close", 12), tl("Dismiss"));
         dismissBtn.addEventListener("click", async () => {
           await sendMsg({
             type: "EXECUTE_TOOL",
@@ -1137,29 +1164,29 @@ function renderFlowsTab(): HTMLElement {
         "span",
         { class: "card-title" },
         wfStatus?.recording ? el("span", { class: "rec-dot" }) : icon("record", 13),
-        "Workflow Recorder"
+        tl("Workflow Recorder")
       ),
       el(
         "span",
         { class: `badge ${wfStatus?.recording ? "err" : ""}` },
-        wfStatus?.recording ? `REC · ${wfStatus.compiledStepCount} steps` : `${wfStatus?.compiledStepCount ?? 0} steps`
+        wfStatus?.recording ? tl("REC · {n} steps", { n: wfStatus.compiledStepCount }) : tl("{n} steps", { n: wfStatus?.compiledStepCount ?? 0 })
       )
     ),
-    el("div", { class: "muted" }, "Captures clicks, typing (passwords masked as {{password}}), selects, keys, and page navigations.")
+    el("div", { class: "muted" }, tl("Captures clicks, typing (passwords masked as {{password}}), selects, keys, scrolls, uploads and page navigations."))
   );
 
   const wfBtns = el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;" });
-  const wfStartBtn = el("button", { class: "btn-sm btn-primary" }, icon("record", 11), "Record");
+  const wfStartBtn = el("button", { class: "btn-sm btn-primary" }, icon("record", 11), tl("Record"));
   wfStartBtn.addEventListener("click", async () => {
     await sendMsg({ type: "WORKFLOW_START" });
     await refreshAll();
   });
-  const wfStopBtn = el("button", { class: "btn-sm" }, icon("stop", 11), "Stop");
+  const wfStopBtn = el("button", { class: "btn-sm" }, icon("stop", 11), tl("Stop"));
   wfStopBtn.addEventListener("click", async () => {
     await sendMsg({ type: "WORKFLOW_STOP" });
     await refreshAll();
   });
-  const wfClearBtn = el("button", { class: "btn-sm btn-ghost" }, icon("trash", 12), "Clear");
+  const wfClearBtn = el("button", { class: "btn-sm btn-ghost" }, icon("trash", 12), tl("Clear"));
   wfClearBtn.addEventListener("click", async () => {
     await sendMsg({ type: "WORKFLOW_CLEAR" });
     await refreshAll();
@@ -1178,13 +1205,13 @@ function renderFlowsTab(): HTMLElement {
     );
     const wfNameInp = el("input", {
       type: "text",
-      placeholder: "Name this workflow...",
+      placeholder: tl("Name this workflow..."),
       value: state.workflowShortcutName
     });
     wfNameInp.addEventListener("input", () => {
       state.workflowShortcutName = wfNameInp.value;
     });
-    const wfSaveBtn = el("button", { class: "btn-sm btn-primary", style: "flex-shrink:0;" }, "Save");
+    const wfSaveBtn = el("button", { class: "btn-sm btn-primary", style: "flex-shrink:0;" }, tl("Save"));
     wfSaveBtn.addEventListener("click", async () => {
       const name = state.workflowShortcutName.trim();
       if (!name) return;
@@ -1203,17 +1230,17 @@ function renderFlowsTab(): HTMLElement {
     el(
       "div",
       { class: "card-header" },
-      el("span", { class: "card-title" }, icon("camera", 13), "GIF Recorder"),
+      el("span", { class: "card-title" }, icon("camera", 13), tl("GIF Recorder")),
       el(
         "span",
         { class: `badge ${gifStatus?.recording ? "warn" : ""}` },
-        gifStatus?.recording ? `REC · ${gifStatus.frameCount} frames` : `${gifStatus?.frameCount ?? 0} frames`
+        gifStatus?.recording ? tl("REC · {n} frames", { n: gifStatus.frameCount }) : tl("{n} frames", { n: gifStatus?.frameCount ?? 0 })
       )
     )
   );
 
   const btnRow = el("div", { style: "display:flex;gap:5px;flex-wrap:wrap;" });
-  const startBtn = el("button", { class: "btn-sm btn-primary" }, "Start");
+  const startBtn = el("button", { class: "btn-sm btn-primary" }, tl("Start"));
   startBtn.addEventListener("click", async () => {
     await sendMsg({
       type: "EXECUTE_TOOL",
@@ -1223,7 +1250,7 @@ function renderFlowsTab(): HTMLElement {
     });
     await refreshAll();
   });
-  const snapFrameBtn = el("button", { class: "btn-sm" }, icon("plus", 11), "Frame");
+  const snapFrameBtn = el("button", { class: "btn-sm" }, icon("plus", 11), tl("Frame"));
   snapFrameBtn.addEventListener("click", async () => {
     await sendMsg({
       type: "EXECUTE_TOOL",
@@ -1233,7 +1260,7 @@ function renderFlowsTab(): HTMLElement {
     });
     await refreshAll();
   });
-  const stopBtn = el("button", { class: "btn-sm" }, "Stop");
+  const stopBtn = el("button", { class: "btn-sm" }, tl("Stop"));
   stopBtn.addEventListener("click", async () => {
     await sendMsg({
       type: "EXECUTE_TOOL",
@@ -1243,7 +1270,7 @@ function renderFlowsTab(): HTMLElement {
     });
     await refreshAll();
   });
-  const exportBtn = el("button", { class: "btn-sm" }, icon("download", 11), "Export");
+  const exportBtn = el("button", { class: "btn-sm" }, icon("download", 11), tl("Export"));
   exportBtn.addEventListener("click", async () => {
     const res = await sendMsg<ToolResult>({
       type: "EXECUTE_TOOL",
@@ -1272,7 +1299,7 @@ function renderFlowsTab(): HTMLElement {
   const shortcuts = state.snapshot?.shortcuts ?? [];
   const scList = el("div", { class: "row-list" });
   for (const sc of shortcuts) {
-    const runBtn = el("button", { class: "btn-icon-sm btn-primary", title: "Run shortcut" }, icon("play", 11));
+    const runBtn = el("button", { class: "btn-icon-sm btn-primary", title: tl("Run shortcut") }, icon("play", 11));
     runBtn.addEventListener("click", async () => {
       const res = await sendMsg<{ allSucceeded?: boolean; success?: boolean; error?: string }>({
         type: "SHORTCUT_RUN",
@@ -1288,7 +1315,7 @@ function renderFlowsTab(): HTMLElement {
       state.activeTab = "tools";
       await refreshAll();
     });
-    const delBtn = el("button", { class: "btn-icon-sm btn-danger", title: "Delete shortcut" }, icon("trash", 11));
+    const delBtn = el("button", { class: "btn-icon-sm btn-danger", title: tl("Delete shortcut") }, icon("trash", 11));
     delBtn.addEventListener("click", async () => {
       await sendMsg({ type: "SHORTCUT_DELETE", id: sc.id });
       await refreshAll();
@@ -1303,7 +1330,7 @@ function renderFlowsTab(): HTMLElement {
           el("strong", { style: "font-size:12px;" }, sc.name),
           el("div", { style: "display:flex;gap:4px;" }, runBtn, delBtn)
         ),
-        el("div", { class: "muted", style: "font-size:11px;" }, `${sc.steps.length} steps · ${formatScheduleSummary(sc.schedule)}`)
+        el("div", { class: "muted", style: "font-size:11px;" }, tl("{n} steps · {schedule}", { n: sc.steps.length, schedule: formatScheduleSummary(sc.schedule) }))
       )
     );
   }
@@ -1312,15 +1339,15 @@ function renderFlowsTab(): HTMLElement {
     el(
       "div",
       { class: "card" },
-      el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("clock", 13), `Saved Shortcuts (${shortcuts.length})`)),
-      shortcuts.length ? scList : el("div", { class: "empty-state" }, "No saved shortcuts yet.")
+      el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("clock", 13), tl("Saved Shortcuts ({n})", { n: shortcuts.length }))),
+      shortcuts.length ? scList : el("div", { class: "empty-state" }, tl("No saved shortcuts yet."))
     )
   );
 
   // Create Shortcut + Schedule
   const nameInput = el("input", {
     type: "text",
-    placeholder: "Shortcut name",
+    placeholder: tl("Shortcut name"),
     value: state.shortcutName
   });
   nameInput.addEventListener("input", () => {
@@ -1335,13 +1362,13 @@ function renderFlowsTab(): HTMLElement {
   const createCard = el(
     "div",
     { class: "card" },
-    el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("plus", 13), "New Shortcut")),
+    el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("plus", 13), tl("New Shortcut"))),
     nameInput,
     stepsTa,
     el(
       "label",
       { class: "toggle-row" },
-      el("span", {}, "Schedule recurring alarm"),
+      el("span", {}, tl("Schedule recurring alarm")),
       makeSwitch(state.schedEnabled, (checked) => {
         state.schedEnabled = checked;
         render();
@@ -1360,30 +1387,30 @@ function renderFlowsTab(): HTMLElement {
       state.schedFreq = freqSel.value as ScheduleFrequency;
       render();
     });
-    createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, "Frequency"), freqSel));
+    createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, tl("Frequency")), freqSel));
 
     if (state.schedFreq === "interval") {
       const minInp = el("input", { type: "number", value: state.schedIntervalMin, min: "1" });
       minInp.addEventListener("input", () => {
         state.schedIntervalMin = minInp.value;
       });
-      createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, "Every (minutes)"), minInp));
+      createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, tl("Every (minutes)")), minInp));
     } else if (state.schedFreq === "once") {
       const dtInp = el("input", { type: "datetime-local", value: state.schedRunAt });
       dtInp.addEventListener("input", () => {
         state.schedRunAt = dtInp.value;
       });
-      createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, "Date & Time"), dtInp));
+      createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, tl("Date & Time")), dtInp));
     } else {
       const timeInp = el("input", { type: "time", value: state.schedTimeOfDay });
       timeInp.addEventListener("input", () => {
         state.schedTimeOfDay = timeInp.value;
       });
-      createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, "Time"), timeInp));
+      createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, tl("Time")), timeInp));
 
       if (state.schedFreq === "weekly") {
         const dowSel = el("select");
-        ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].forEach((d, idx) => {
+        [tl("Sun"), tl("Mon"), tl("Tue"), tl("Wed"), tl("Thu"), tl("Fri"), tl("Sat")].forEach((d, idx) => {
           const o = el("option", { value: String(idx) }, d);
           if (state.schedDayOfWeek === String(idx)) o.selected = true;
           dowSel.append(o);
@@ -1391,14 +1418,14 @@ function renderFlowsTab(): HTMLElement {
         dowSel.addEventListener("change", () => {
           state.schedDayOfWeek = dowSel.value;
         });
-        createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, "Day"), dowSel));
+        createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, tl("Day")), dowSel));
       }
       if (state.schedFreq === "monthly" || state.schedFreq === "annually") {
         const domInp = el("input", { type: "number", min: "1", max: "31", value: state.schedDayOfMonth });
         domInp.addEventListener("input", () => {
           state.schedDayOfMonth = domInp.value;
         });
-        createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, "Day of month"), domInp));
+        createCard.append(el("div", { class: "field" }, el("div", { class: "field-label" }, tl("Day of month")), domInp));
       }
       if (state.schedFreq === "annually") {
         const mInp = el("input", { type: "number", min: "1", max: "12", value: state.schedMonth });
@@ -1410,7 +1437,7 @@ function renderFlowsTab(): HTMLElement {
     }
   }
 
-  const saveBtn = el("button", { class: "btn-md btn-primary" }, "Save Shortcut");
+  const saveBtn = el("button", { class: "btn-md btn-primary" }, tl("Save Shortcut"));
   saveBtn.addEventListener("click", async () => {
     if (!state.shortcutName.trim()) return;
     let steps: unknown;
@@ -1419,7 +1446,7 @@ function renderFlowsTab(): HTMLElement {
     } catch (err) {
       state.lastResult = {
         success: false,
-        error: `Steps JSON is invalid: ${err instanceof Error ? err.message : String(err)}`
+        error: tl("Steps JSON is invalid: {error}", { error: err instanceof Error ? err.message : String(err) })
       };
       state.activeTab = "tools";
       render();
@@ -1460,20 +1487,20 @@ function renderActivityTab(): HTMLElement {
     const permCard = el(
       "div",
       { class: "card perm-banner" },
-      el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("shield", 14), `Pending Approvals (${pending.length})`))
+      el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("shield", 14), tl("Pending Approvals ({n})", { n: pending.length })))
     );
     for (const req of pending) {
-      const allowOnce = el("button", { class: "btn-sm btn-primary" }, "Allow Once");
+      const allowOnce = el("button", { class: "btn-sm btn-primary" }, tl("Allow Once"));
       allowOnce.addEventListener("click", async () => {
         await sendMsg({ type: "RESOLVE_PERMISSION", requestId: req.id, decision: "allow_once" });
         await refreshAll();
       });
-      const allowDom = el("button", { class: "btn-sm" }, "Trust Domain");
+      const allowDom = el("button", { class: "btn-sm" }, tl("Trust Domain"));
       allowDom.addEventListener("click", async () => {
         await sendMsg({ type: "RESOLVE_PERMISSION", requestId: req.id, decision: "allow_domain" });
         await refreshAll();
       });
-      const denyBtn = el("button", { class: "btn-sm btn-danger" }, "Deny");
+      const denyBtn = el("button", { class: "btn-sm btn-danger" }, tl("Deny"));
       denyBtn.addEventListener("click", async () => {
         await sendMsg({ type: "RESOLVE_PERMISSION", requestId: req.id, decision: "deny" });
         await refreshAll();
@@ -1482,7 +1509,7 @@ function renderActivityTab(): HTMLElement {
       let previewEl: HTMLElement | null = null;
       if (req.screenshotDataUrl) {
         const wrap = el("div", { class: "perm-preview" });
-        wrap.append(el("img", { src: req.screenshotDataUrl, alt: "Action target preview" }));
+        wrap.append(el("img", { src: req.screenshotDataUrl, alt: tl("Action target preview") }));
         if (req.coordinate && req.viewportWidth && req.viewportHeight) {
           const leftPct = Math.max(0, Math.min(100, (req.coordinate[0] / req.viewportWidth) * 100));
           const topPct = Math.max(0, Math.min(100, (req.coordinate[1] / req.viewportHeight) * 100));
@@ -1512,6 +1539,19 @@ function renderActivityTab(): HTMLElement {
   }
 
   const logs = state.snapshot?.executionLogs ?? [];
+  const exportLogsBtn = el("button", { class: "btn-icon-sm", title: tl("Export log as JSON") }, icon("download", 12));
+  exportLogsBtn.addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(logs, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { href: url, download: `browsme-log-${new Date().toISOString().replace(/[:.]/g, "-")}.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  const clearLogsBtn = el("button", { class: "btn-icon-sm btn-danger", title: tl("Clear log") }, icon("trash", 12));
+  clearLogsBtn.addEventListener("click", async () => {
+    await sendMsg({ type: "CLEAR_LOGS" });
+    await refreshAll();
+  });
   const list = el("div", { class: "row-list" });
   for (const log of logs.slice(0, 50)) {
     list.append(
@@ -1540,8 +1580,13 @@ function renderActivityTab(): HTMLElement {
     el(
       "div",
       { class: "card" },
-      el("div", { class: "card-header" }, el("span", { class: "card-title" }, icon("clock", 13), `Execution Log (${logs.length})`)),
-      logs.length ? list : el("div", { class: "empty-state" }, icon("clock", 18), "No tool executions recorded yet.")
+      el(
+        "div",
+        { class: "card-header" },
+        el("span", { class: "card-title" }, icon("clock", 13), tl("Execution Log ({n})", { n: logs.length })),
+        el("div", { style: "display:flex;gap:4px;" }, exportLogsBtn, clearLogsBtn)
+      ),
+      logs.length ? list : el("div", { class: "empty-state" }, icon("clock", 18), tl("No tool executions recorded yet."))
     )
   );
 

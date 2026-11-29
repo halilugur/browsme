@@ -19,6 +19,9 @@ export interface ClickInterceptionHandle {
   previousActiveByWindow: Map<number, number>;
   previousFocusedWindowId?: number;
   createdTabIds: Set<number>;
+  startedAt: number;
+  /** URLs the page opened (CDP Page.windowOpen); openerTabId is unreliable for background tabs. */
+  getOpenedUrls?: (sinceMs: number) => string[];
   onCreated?: (tab: chrome.tabs.Tab) => void;
 }
 
@@ -26,7 +29,8 @@ export interface ClickInterceptionHandle {
 const POPUP_SETTLE_MS = 150;
 
 export async function startClickInterception(
-  tabId: number
+  tabId: number,
+  getOpenedUrls?: (sinceMs: number) => string[]
 ): Promise<ClickInterceptionHandle | null> {
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -59,12 +63,14 @@ export async function startClickInterception(
       tabIndex: tab.index,
       previousActiveByWindow,
       previousFocusedWindowId,
-      createdTabIds: new Set()
+      createdTabIds: new Set(),
+      startedAt: Date.now(),
+      getOpenedUrls
     };
+    // Collect every tab created during the click; attribution happens in finish
+    // (Chrome reports the *active* tab as opener when a background tab opens one).
     handle.onCreated = (created) => {
-      if (created.id !== undefined && created.openerTabId === tabId) {
-        handle.createdTabIds.add(created.id);
-      }
+      if (created.id !== undefined && created.id !== tabId) handle.createdTabIds.add(created.id);
     };
     chrome.tabs.onCreated?.addListener?.(handle.onCreated);
 
@@ -178,10 +184,13 @@ export async function finishClickInterception(
 
   const opened: TabInfo[] = [];
   const nativeCreated: chrome.tabs.Tab[] = [];
+  const openedUrls = new Set(handle.getOpenedUrls?.(handle.startedAt) ?? []);
   for (const id of handle.createdTabIds) {
     try {
       const t = await chrome.tabs.get(id);
       if (t?.id === undefined) continue;
+      const url = t.url || (t as chrome.tabs.Tab & { pendingUrl?: string }).pendingUrl || "";
+      if (t.openerTabId !== handle.tabId && !openedUrls.has(url)) continue;
       nativeCreated.push(t);
       tabs.markAgentCreated(t.id);
       if (settings.autoGroupNewTabs || settings.accessScope === "tab_group") {

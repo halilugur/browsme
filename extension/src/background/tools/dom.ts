@@ -21,6 +21,26 @@ export async function handleReadPage(
   const maxChars = typeof args.max_chars === "number" ? args.max_chars : 50_000;
   const refId = typeof args.ref_id === "string" ? args.ref_id : null;
 
+  if (args.source === "accessibility") {
+    if (frameId !== 0) {
+      return {
+        success: false,
+        error: "source 'accessibility' supports the main frame only; use source 'dom' with frameId.",
+        errorCode: "invalid_arguments"
+      };
+    }
+    const ax = await ctx.cdp.getAccessibilityTreeText(tabId, {
+      interactiveOnly: filter === "interactive",
+      maxChars,
+      maxDepth: typeof args.depth === "number" ? args.depth : 40
+    });
+    return {
+      success: true,
+      output: ax.text || "(empty accessibility tree)",
+      data: { tabId, frameId: 0, source: "accessibility", interactiveRefs: ax.refs }
+    };
+  }
+
   await ctx.tabs.ensureA11yScript(tabId, frameId);
 
   const res = await chrome.scripting.executeScript({
@@ -498,12 +518,13 @@ export async function handleJavascriptTool(
     },
     args: [mark]
   });
-  const contextId = await ctx.cdp.findExecutionContextByMark(tabId, mark).catch(() => undefined);
-  if (contextId !== undefined) {
+  const found = await ctx.cdp.findExecutionContextByMark(tabId, mark).catch(() => undefined);
+  if (found !== undefined) {
     const evalRes = await ctx.cdp.evaluate(tabId, code, {
       awaitPromise: true,
       returnByValue: true,
-      contextId
+      contextId: found.contextId,
+      sessionId: found.sessionId
     });
     if (evalRes.error) {
       return { success: false, error: evalRes.error, errorCode: "tool_execution_failed" };
@@ -520,7 +541,7 @@ export async function handleJavascriptTool(
     };
   }
 
-  // Fallback for cross-process iframes the tab debugger session cannot reach.
+  // Fallback when no CDP context was found (e.g. Chrome < 125 without OOPIF sessions).
   // Try the code as an expression first (REPL-like), then as a function body.
   const execRes = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [frameId] },

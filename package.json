@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "license": "Apache-2.0",
   "private": true,
-  "description": "Browsme — Full-capacity Chrome MV3 browser automation extension, bridge, CLI, and MCP server",
+  "description": "Browsme \u2014 Full-capacity Chrome MV3 browser automation extension, bridge, CLI, and MCP server",
   "workspaces": [
     "shared",
     "bridge",
@@ -18,6 +18,7 @@
     "browsme": "node bridge/dist/cli.js",
     "mcp": "node bridge/dist/mcp.js",
     "install-native-host": "node bridge/dist/installNativeHost.js",
-    "clean": "rm -rf shared/dist bridge/dist extension/dist"
+    "clean": "rm -rf shared/dist bridge/dist extension/dist",
+    "test:e2e": "node extension/tests/e2e/run.mjs"
   }
 }
