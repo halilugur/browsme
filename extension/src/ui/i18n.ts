@@ -196,6 +196,10 @@ const TR: Record<string, string> = {
   "When set, every local bridge request must send this token. Use it as BROWSME_TOKEN for the CLI and MCP server. Empty = any local process may control the browser.":
     "Ayarlıysa her yerel köprü isteği bu token'ı göndermelidir. CLI ve MCP sunucusu için BROWSME_TOKEN olarak kullanın. Boş = yerel her süreç tarayıcıyı kontrol edebilir.",
   "{n} saved workflow shortcut(s).": "{n} kayıtlı iş akışı kısayolu.",
+  "Agents work only in their own tabs": "Ajanlar yalnızca kendi sekmelerinde çalışsın",
+  "Each agent session opens its own tabs in a tab group named after it (e.g. \u201cClaude Code \u00b7 3fa2\u201d). A call without a tab never falls back to the tab you are using.":
+    "Her ajan oturumu kendi sekmelerini, oturumun adını taşıyan bir sekme grubunda açar (ör. \u201cClaude Code \u00b7 3fa2\u201d). Sekme belirtilmeyen bir çağrı asla sizin kullandığınız sekmeye düşmez.",
+  "Agent active ({session}): {label}{where} · {ago}{extra}": "Ajan çalışıyor ({session}): {label}{where} · {ago}{extra}",
 
   // ---- Page overlays (content scripts) ----
   "Browsme is active": "Browsme çalışıyor",

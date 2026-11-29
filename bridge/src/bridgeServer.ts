@@ -7,12 +7,13 @@ import {
   ChunkAssembler,
   TOOL_DEFINITIONS,
   isBridgeChunkMessage,
+  normalizeSessionLabel,
   type BridgeEventMessage,
   type BridgeHelloMessage,
   type BridgeToolResponse,
   type ToolResult
 } from "@browsme/shared";
-import { handleMcpMessage, type McpRequest } from "./mcpCore.js";
+import { handleMcpMessage, mcpSessionLabel, type McpRequest } from "./mcpCore.js";
 import { acceptWebSocketUpgrade } from "./wsServer.js";
 
 export interface BridgeServerOptions {
@@ -74,6 +75,7 @@ export class BrowsmeBridgeServer {
   private helloInfo: BridgeHelloMessage | null = null;
   private connectedAt: number | null = null;
   private pendingCalls = new Map<string, PendingCall>();
+  private mcpSessions = new Map<string, string>();
   private recentEvents: BridgeEventMessage[] = [];
   private readonly chunkAssembler = new ChunkAssembler();
   private reqCounter = 0;
@@ -266,8 +268,9 @@ export class BrowsmeBridgeServer {
   async callTool(
     tool: string,
     args: Record<string, unknown> = {},
-    options: { tabId?: number; timeoutMs?: number } = {}
+    options: { tabId?: number; timeoutMs?: number; session?: string } = {}
   ): Promise<ToolResult> {
+    const session = normalizeSessionLabel(options.session);
     const normalized = this.normalizeLocalUploadArgs(tool, args);
     if (!normalized.ok) {
       return {
@@ -312,7 +315,8 @@ export class BrowsmeBridgeServer {
         id,
         tool,
         args: normalized.args,
-        ...(options.tabId !== undefined ? { tabId: options.tabId } : {})
+        ...(options.tabId !== undefined ? { tabId: options.tabId } : {}),
+        ...(session ? { session } : {})
       });
     });
   }
@@ -451,11 +455,12 @@ export class BrowsmeBridgeServer {
 
   private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url || "/", "http://127.0.0.1");
-    const json = (status: number, body: unknown) => {
+    const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
       if (res.headersSent) return;
       res.writeHead(status, {
         "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-store"
+        "Cache-Control": "no-store",
+        ...headers
       });
       res.end(JSON.stringify(body));
     };
@@ -513,20 +518,37 @@ export class BrowsmeBridgeServer {
     }
     const backend = {
       listTools: async () => this.getTools(),
-      callTool: (name: string, args: Record<string, unknown>) => this.callTool(name, args)
+      callTool: (name: string, args: Record<string, unknown>, session?: string) =>
+        this.callTool(name, args, { session })
     };
-    const messages = Array.isArray(payload) ? payload : [payload];
+    const messages = (Array.isArray(payload) ? payload : [payload]) as McpRequest[];
+
+    // Streamable HTTP sessions: initialize mints an Mcp-Session-Id that maps to
+    // this agent's session label (and therefore its own tab group).
+    let mcpSessionId = typeof req.headers["mcp-session-id"] === "string" ? req.headers["mcp-session-id"] : "";
+    const init = messages.find((m) => m && m.method === "initialize");
+    if (init) {
+      mcpSessionId = `ms_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      const info = init.params?.clientInfo as { name?: unknown } | undefined;
+      const headerLabel = normalizeSessionLabel(req.headers["x-browsme-session"]);
+      this.mcpSessions.set(mcpSessionId, headerLabel ?? mcpSessionLabel(info?.name));
+      if (this.mcpSessions.size > 200) this.mcpSessions.delete(this.mcpSessions.keys().next().value as string);
+    }
+    const session =
+      this.mcpSessions.get(mcpSessionId) ?? normalizeSessionLabel(req.headers["x-browsme-session"]);
+
     const responses = [];
     for (const m of messages) {
       if (!m || typeof m !== "object") continue;
-      const r = await handleMcpMessage(m as McpRequest, backend);
+      const r = await handleMcpMessage(m, backend, session);
       if (r) responses.push(r);
     }
+    const headers: Record<string, string> = mcpSessionId ? { "Mcp-Session-Id": mcpSessionId } : {};
     if (responses.length === 0) {
-      json(202, {});
+      json(202, {}, headers);
       return;
     }
-    json(200, Array.isArray(payload) ? responses : responses[0]);
+    json(200, Array.isArray(payload) ? responses : responses[0], headers);
   }
 
   private defaultTimeoutFor(tool: string, args: Record<string, unknown>): number {
@@ -551,7 +573,7 @@ export class BrowsmeBridgeServer {
   private async routeHttp(
     req: IncomingMessage,
     url: URL,
-    json: (status: number, body: unknown) => void
+    json: (status: number, body: unknown, headers?: Record<string, string>) => void
   ): Promise<void> {
     if (this.authToken && (url.pathname.startsWith("/api/") || url.pathname === "/mcp")) {
       const authHeader = req.headers.authorization;
@@ -609,7 +631,9 @@ export class BrowsmeBridgeServer {
           : {};
       const result = await this.callTool(tool, args, {
         tabId: typeof body.tabId === "number" ? body.tabId : undefined,
-        timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined
+        timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
+        session:
+          normalizeSessionLabel(body.session) ?? normalizeSessionLabel(req.headers["x-browsme-session"])
       });
       json(result.success ? 200 : 500, result);
       return;

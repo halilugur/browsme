@@ -20,7 +20,30 @@ export interface McpResponse {
 
 export interface McpBackend {
   listTools(): Promise<Array<Pick<ToolDefinition, "name" | "description" | "inputSchema">>>;
-  callTool(name: string, args: Record<string, unknown>): Promise<ToolResult>;
+  callTool(name: string, args: Record<string, unknown>, session?: string): Promise<ToolResult>;
+}
+
+/** "claude-code" -> "Claude Code". */
+export function prettifyClientName(raw: string): string {
+  const words = raw
+    .replace(/[-_.]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean);
+  return words.map((w) => (w.length <= 3 && w === w.toUpperCase() ? w : w[0]!.toUpperCase() + w.slice(1))).join(" ");
+}
+
+/**
+ * Session label for an MCP connection: BROWSME_SESSION wins verbatim; otherwise
+ * the client's name plus a short id so two windows of the same client get
+ * separate tab groups (e.g. "Claude Code · 3fa2").
+ */
+export function mcpSessionLabel(clientName: unknown, override?: string): string {
+  if (override && override.trim()) return override.trim().slice(0, 40);
+  const base = typeof clientName === "string" && clientName.trim() ? prettifyClientName(clientName) : "MCP";
+  const suffix = Math.random().toString(16).slice(2, 6);
+  return `${base.slice(0, 32)} · ${suffix}`;
 }
 
 /** Convert a Browsme ToolResult into MCP `tools/call` content. */
@@ -58,7 +81,11 @@ export function toolResultToMcpContent(res: ToolResult): {
 }
 
 /** Handle one JSON-RPC message. Returns null for notifications (no id). */
-export async function handleMcpMessage(req: McpRequest, backend: McpBackend): Promise<McpResponse | null> {
+export async function handleMcpMessage(
+  req: McpRequest,
+  backend: McpBackend,
+  session?: string
+): Promise<McpResponse | null> {
   if (req.id === undefined) return null;
   const id = req.id;
   const ok = (result: unknown): McpResponse => ({ jsonrpc: "2.0", id, result });
@@ -89,7 +116,7 @@ export async function handleMcpMessage(req: McpRequest, backend: McpBackend): Pr
           typeof params.arguments === "object" && params.arguments !== null && !Array.isArray(params.arguments)
             ? (params.arguments as Record<string, unknown>)
             : {};
-        return ok(toolResultToMcpContent(await backend.callTool(name, args)));
+        return ok(toolResultToMcpContent(await backend.callTool(name, args, session)));
       }
       default:
         return fail(-32601, `Method not found: ${String(req.method)}`);

@@ -20,6 +20,8 @@ export interface ToolContext {
   shortcuts: ShortcutManager;
   workflowRecorder: WorkflowRecorderManager;
   source: ToolExecutionSource;
+  /** Caller session label; its tabs live in a tab group of the same name. */
+  session?: string;
   signal: AbortSignal;
   executeTool: (
     name: string,

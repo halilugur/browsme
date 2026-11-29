@@ -1,6 +1,7 @@
-import type {
-  ExtensionStateSnapshot,
-  InternalMessage
+import {
+  normalizeSessionLabel,
+  type ExtensionStateSnapshot,
+  type InternalMessage
 } from "@browsme/shared";
 import { BridgeManager } from "./bridge.js";
 import { CdpManager } from "./cdp.js";
@@ -36,8 +37,8 @@ const registry = new ToolRegistry({
   workflowRecorder
 });
 
-const bridge = new BridgeManager((tool, args, source) =>
-  registry.execute(tool, args, source)
+const bridge = new BridgeManager((tool, args, source, meta) =>
+  registry.execute(tool, args, source, meta)
 );
 
 async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
@@ -87,6 +88,7 @@ async function ensureKeepaliveAlarm(): Promise<void> {
 async function bootstrap(): Promise<void> {
   cdp.initializeListeners();
   await registry.restoreLogs();
+  await tabs.restoreState();
   const settings = await permissions.load();
   cdp.setAutoDetachSeconds(settings.indicators.autoDetachDebuggerSec ?? 60);
   await shortcuts.load();
@@ -218,11 +220,9 @@ chrome.runtime.onMessage.addListener((rawMsg, sender, sendResponse) => {
         return await buildStateSnapshot();
 
       case "EXECUTE_TOOL":
-        return await registry.execute(
-          msg.tool,
-          msg.args || {},
-          msg.source ?? "sidepanel"
-        );
+        return await registry.execute(msg.tool, msg.args || {}, msg.source ?? "sidepanel", {
+          session: normalizeSessionLabel(msg.session)
+        });
 
       case "UPDATE_SETTINGS": {
         const next = await permissions.updateSettings(msg.settings);

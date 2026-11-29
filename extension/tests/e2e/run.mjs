@@ -185,9 +185,9 @@ async function main() {
       if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
       return res.result.value;
     };
-    const tool = (name, toolArgs = {}) =>
+    const tool = (name, toolArgs = {}, session) =>
       evalExt(
-        `chrome.runtime.sendMessage({ type: "EXECUTE_TOOL", tool: ${JSON.stringify(name)}, args: ${JSON.stringify(toolArgs)}, source: "native" })`
+        `chrome.runtime.sendMessage({ type: "EXECUTE_TOOL", tool: ${JSON.stringify(name)}, args: ${JSON.stringify(toolArgs)}, source: "native"${session ? `, session: ${JSON.stringify(session)}` : ""} })`
       );
     const js = async (tabId, code, frameId) => {
       const r = await tool("javascript_tool", { tabId, text: code, ...(frameId ? { frameId } : {}) });
@@ -308,6 +308,21 @@ async function main() {
       const con = await tool("read_console_messages", { tabId, pattern: "oopif-console-ok" });
       check("console messages captured from OOPIF", con.success && con.output.includes("oopif-console-ok"), con.output);
     }
+
+    // --- agent sessions get their own tab group and never borrow the user's tab ---
+    const sess = "E2E Agent · 0001";
+    const blocked = await tool("read_page", {}, "Fresh Session");
+    check("implicit call without own tab is refused (no user-tab fallback)", !blocked.success && blocked.errorCode === "tab_not_found", JSON.stringify(blocked));
+    const sNav = await tool("navigate", { url: `${mainSrv.origin}/?session=1` }, sess);
+    const sTabId = sNav.data?.tabId;
+    const groupTitle = sTabId
+      ? await evalExt(`chrome.tabs.get(${sTabId}).then((t) => t.groupId >= 0 ? chrome.tabGroups.get(t.groupId).then((g) => g.title) : "")`)
+      : "";
+    check("navigate opens the session's tab in a group named after the session", sNav.success && sNav.data?.createdTab && groupTitle === sess, `${JSON.stringify(sNav.data)} group=${groupTitle}`);
+    const sText = await tool("get_page_text", {}, sess);
+    check("later implicit calls stay on the session's own tab", sText.success && sText.data?.tabId === sTabId, JSON.stringify(sText.data));
+    const sCtx = await tool("tabs_context", {}, sess);
+    check("tabs_context marks the session's tab", sCtx.output?.includes(`[${sTabId}] (YOUR TAB`), sCtx.output?.slice(0, 300));
 
     // --- table ---
     const table = await tool("extract_table", { tabId, selector: "#t" });

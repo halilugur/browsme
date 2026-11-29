@@ -19,7 +19,8 @@ import {
 export type BridgeToolHandler = (
   tool: string,
   args: Record<string, unknown>,
-  source: ToolExecutionSource
+  source: ToolExecutionSource,
+  meta?: { session?: string }
 ) => Promise<ToolResult>;
 
 export class BridgeManager {
@@ -583,7 +584,9 @@ export class BridgeManager {
           : msg.args;
 
       try {
-        const result = await this.toolHandler(msg.tool, mergedArgs, source);
+        const result = await this.toolHandler(msg.tool, mergedArgs, source, {
+          session: msg.session
+        });
         sendReply(createToolResponse(msg.id, msg.tool, result));
       } catch (err) {
         sendReply(

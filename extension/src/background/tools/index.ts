@@ -13,7 +13,7 @@ import type { IndicatorManager } from "../indicators.js";
 import type { OffscreenManager } from "../offscreen.js";
 import type { PermissionManager, PermissionPreviewData } from "../permissions.js";
 import type { ShortcutManager } from "../shortcuts.js";
-import type { TabManager } from "../tabs.js";
+import { NoAgentTabError, type TabManager } from "../tabs.js";
 import type { WorkflowRecorderManager } from "../workflowRecorder.js";
 import { handleBrowserBatch } from "./batch.js";
 import { describeToolAction } from "./labels.js";
@@ -130,6 +130,11 @@ const NON_PAGE_TOOLS = new Set([
   "browser_batch"
 ]);
 
+
+export interface ToolCallMeta {
+  /** Caller session label from the bridge (MCP client, CLI, ...). */
+  session?: string;
+}
 
 export interface ToolRegistryDeps {
   cdp: CdpManager;
@@ -407,9 +412,14 @@ export class ToolRegistry {
   async execute(
     toolName: string,
     rawArgs: Record<string, unknown> = {},
-    source: ToolExecutionSource = "sidepanel"
+    source: ToolExecutionSource = "sidepanel",
+    meta: ToolCallMeta = {}
   ): Promise<ToolResult> {
     const start = Date.now();
+    const session = source === "sidepanel" ? undefined : meta.session;
+    // Lane = who is calling: each agent session keeps its own current tab.
+    const lane = session ? `${source}:${session}` : source;
+    const laneTabs = this.deps.tabs.forLane(lane, session);
     const def = getToolDefinition(toolName);
     if (!def) {
       return {
@@ -467,7 +477,7 @@ export class ToolRegistry {
       }
     } else if (!NON_PAGE_TOOLS.has(toolName) || !targetUrl) {
       try {
-        const activeTab = await this.deps.tabs.resolveTabId(undefined, settings, source);
+        const activeTab = await laneTabs.resolveTabId(undefined, settings);
         targetTabId = activeTab.id;
         // A destination URL (navigate) is what the permission policy must judge.
         targetUrl = targetUrl ?? activeTab.url;
@@ -493,6 +503,7 @@ export class ToolRegistry {
         id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         tool: toolName,
         source,
+        session,
         tabId: targetTabId,
         url: targetUrl,
         argsSummary: summarizeArgs(rawArgs),
@@ -513,6 +524,7 @@ export class ToolRegistry {
     this.activity.set(controller, {
       tool: toolName,
       label,
+      session,
       tabId: targetTabId,
       source,
       startedAt: start
@@ -532,10 +544,11 @@ export class ToolRegistry {
     try {
       const ctx: ToolContext = {
         ...this.deps,
-        tabs: this.deps.tabs.forLane(source),
+        tabs: laneTabs,
+        session,
         source,
         signal: controller.signal,
-        executeTool: (name, args, s) => this.execute(name, args, s ?? source)
+        executeTool: (name, args, s) => this.execute(name, args, s ?? source, { session })
       };
 
       // Stop must take effect immediately even if a handler is stuck awaiting
@@ -559,14 +572,19 @@ export class ToolRegistry {
       work.catch(() => {});
       result = await Promise.race([work, aborted]);
 
-      if (
-        result.success &&
-        toolName === "tabs_create" &&
-        source !== "sidepanel" &&
-        typeof (result.data as { id?: unknown } | undefined)?.id === "number"
-      ) {
-        const newTabId = (result.data as { id: number }).id;
-        await this.deps.indicators.show(newTabId, settings, "Browsme · Opened tab");
+      const createdTabId =
+        toolName === "tabs_create"
+          ? (result.data as { id?: unknown } | undefined)?.id
+          : (result.data as { createdTab?: unknown; tabId?: unknown } | undefined)?.createdTab
+            ? (result.data as { tabId?: unknown }).tabId
+            : undefined;
+      if (result.success && source !== "sidepanel" && typeof createdTabId === "number") {
+        targetTabId = targetTabId ?? createdTabId;
+        await this.deps.indicators.show(
+          createdTabId,
+          settings,
+          `Browsme · ${toolName === "tabs_create" ? "Opened tab" : label}`
+        );
       }
     } catch (err) {
       const isAborted = controller.signal.aborted;
@@ -577,7 +595,11 @@ export class ToolRegistry {
           : err instanceof Error
             ? err.message
             : String(err),
-        errorCode: isAborted ? "aborted" : "tool_execution_failed"
+        errorCode: isAborted
+          ? "aborted"
+          : err instanceof NoAgentTabError
+            ? "tab_not_found"
+            : "tool_execution_failed"
       };
     } finally {
       this.activeControllers.delete(controller);
@@ -602,6 +624,7 @@ export class ToolRegistry {
       id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       tool: toolName,
       source,
+      session,
       tabId: targetTabId,
       url: targetUrl,
       argsSummary: summarizeArgs(rawArgs),

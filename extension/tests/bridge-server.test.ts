@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import http from "node:http";
-import { BrowsmeBridgeServer, isTrustedBridgeHost, isTrustedBridgeOrigin } from "@browsme/bridge";
+import { BrowsmeBridgeServer, isTrustedBridgeHost, isTrustedBridgeOrigin, mcpSessionLabel, prettifyClientName } from "@browsme/bridge";
 import { TOOL_DEFINITIONS } from "@browsme/shared";
 
 describe("BrowsmeBridgeServer integration", () => {
@@ -211,5 +211,58 @@ describe("BrowsmeBridgeServer integration", () => {
     const res = await fetch(`http://${info.host}:${info.port}/api/status`, { headers: { Authorization: "Bearer env-token" } });
     expect(res.status).toBe(200);
     expect((await fetch(`http://${info.host}:${info.port}/api/status`)).status).toBe(401);
+  });
+
+  it("forwards session labels from HTTP and maps MCP HTTP sessions to client names", async () => {
+    server = new BrowsmeBridgeServer({ host: "127.0.0.1", port: 0, enableWebSocket: false });
+    const info = await server.start();
+    const base = `http://${info.host}:${info.port}`;
+    const sessions: Array<string | undefined> = [];
+    server.attachTransport({
+      kind: "native",
+      isOpen: true,
+      send(msg: unknown) {
+        const req = msg as { type: string; id: string; tool: string; session?: string };
+        if (req.type !== "tool_request") return;
+        sessions.push(req.session);
+        server!.handleExtensionMessage({ type: "tool_response", id: req.id, tool: req.tool, result: { success: true } });
+      }
+    });
+
+    await fetch(`${base}/api/tool`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tool: "tabs_context", args: {}, session: "Nightly job" })
+    });
+    await fetch(`${base}/api/tool`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Browsme-Session": "Header session" },
+      body: JSON.stringify({ tool: "tabs_context", args: {} })
+    });
+
+    const init = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "claude-code" } } })
+    });
+    const sid = init.headers.get("mcp-session-id");
+    expect(sid).toBeTruthy();
+    await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Mcp-Session-Id": sid! },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "tabs_context", arguments: {} } })
+    });
+
+    expect(sessions[0]).toBe("Nightly job");
+    expect(sessions[1]).toBe("Header session");
+    expect(sessions[2]).toMatch(/^Claude Code · [0-9a-f]{4}$/);
+  });
+
+  it("builds readable, unique-per-process MCP session labels", () => {
+    expect(prettifyClientName("claude-code")).toBe("Claude Code");
+    expect(prettifyClientName("my_cool.agent")).toBe("My Cool Agent");
+    expect(mcpSessionLabel("cursor")).toMatch(/^Cursor · [0-9a-f]{4}$/);
+    expect(mcpSessionLabel("cursor", "Fixed name")).toBe("Fixed name");
+    expect(mcpSessionLabel(undefined)).toMatch(/^MCP · /);
   });
 });

@@ -3,6 +3,7 @@ import type { ToolResult } from "@browsme/shared";
 
 const baseUrl = (process.env.BROWSME_BRIDGE_URL || "http://127.0.0.1:9229").replace(/\/$/, "");
 const token = process.env.BROWSME_TOKEN || "";
+let session = process.env.BROWSME_SESSION?.trim() || "CLI";
 
 function headers(): Record<string, string> {
   const h: Record<string, string> = { "Content-Type": "application/json" };
@@ -20,6 +21,8 @@ async function main() {
     const arg = argv[i]!;
     if (arg === "--out" && argv[i + 1]) {
       outFile = argv[++i];
+    } else if (arg === "--session" && argv[i + 1]) {
+      session = argv[++i]!.trim() || session;
     } else if (arg === "--timeout" && argv[i + 1]) {
       const parsed = Number(argv[++i]);
       if (Number.isFinite(parsed) && parsed > 0) timeoutMs = parsed;
@@ -35,7 +38,10 @@ async function main() {
         "Usage:",
         "  browsme status",
         "  browsme tools",
-        "  browsme <toolName> ['{\"key\":\"value\"}'] [--out image.png] [--timeout 120000]"
+        "  browsme <toolName> ['{\"key\":\"value\"}'] [--out image.png] [--timeout 120000] [--session NAME]",
+        "",
+        "Calls share one agent session (default 'CLI', or $BROWSME_SESSION) whose tabs",
+        "live in their own tab group; start with tabs_create or navigate."
       ].join("\n")
     );
     return;
@@ -63,6 +69,7 @@ async function main() {
     body: JSON.stringify({
       tool: cmd,
       args: rawArgs,
+      session,
       ...(timeoutMs !== undefined ? { timeoutMs } : {})
     })
   });

@@ -49,7 +49,8 @@ node bridge/dist/cli.js <toolName> '{"arg":"value"}'
 
 ## 3. Recommended Automation Loop
 
-1. **Create your own tab quietly in the `Browsme` tab group** so the user's personal tabs and window focus remain untouched (`active` defaults to `false`; only pass `"active":true` if the user explicitly asks to switch to the tab):
+1. **Work only in your own session tab.** Browsme gives your session a tab group named after it (e.g. `Claude Code · 3fa2`) and never lets a call without `tabId` touch the user's tabs — such calls fail with `tab_not_found` until you have a tab. Start with `navigate {url}` (opens your tab automatically) or `tabs_create`; `tabs_context` marks `YOUR TAB`. Only pass another tab's `tabId` when the user explicitly asks you to work on that tab. Set `BROWSME_SESSION` to choose the group name.
+   **Create your own tab quietly** so the user's personal tabs and window focus remain untouched (`active` defaults to `false`; only pass `"active":true` if the user explicitly asks to switch to the tab):
    ```json
    {"tool":"tabs_create","args":{"url":"https://example.com","active":false}}
    ```

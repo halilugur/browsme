@@ -351,7 +351,7 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
       shortcuts: new ShortcutManager(),
       workflowRecorder: new WorkflowRecorderManager()
     });
-    bridge = new BridgeManager((tool, args, src) => registry.execute(tool, args, src));
+    bridge = new BridgeManager((tool, args, src, meta) => registry.execute(tool, args, src, meta));
   });
 
   it("executes computer screenshot, stores imageId, and clicks by ref", async () => {
@@ -1465,18 +1465,102 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     }
   });
 
-  it("shows page indicators for navigate without an explicit tabId", async () => {
+  it("navigate without tabId opens the session's own tab instead of using the user's tab", async () => {
     env.chromeMock.tabs.sendMessage.mockClear();
-    const nav = await registry.execute("navigate", { url: "https://example.org/x" }, "native");
+    env.chromeMock.tabs.update.mockClear();
+    const nav = await registry.execute("navigate", { url: "https://example.org/x" }, "native", {
+      session: "Claude Code · ab12"
+    });
     expect(nav.success).toBe(true);
+    const newTabId = (nav.data as { tabId: number; createdTab?: boolean }).tabId;
+    expect(newTabId).not.toBe(101);
+    expect((nav.data as { createdTab?: boolean }).createdTab).toBe(true);
+    expect(nav.output).toContain("'Claude Code · ab12' group");
+    // The user's tab 101 was never navigated
+    expect(env.chromeMock.tabs.update).not.toHaveBeenCalledWith(101, expect.objectContaining({ url: expect.anything() }));
+    expect(env.chromeMock.tabGroups.update).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ title: "Claude Code · ab12" })
+    );
     expect(env.chromeMock.tabs.sendMessage).toHaveBeenCalledWith(
-      101,
+      newTabId,
       expect.objectContaining({
         type: "SHOW_AGENT_INDICATORS",
         options: expect.objectContaining({ bannerText: "Browsme · Navigating" })
       })
     );
     registry.stopAll();
+  });
+
+  it("never falls back to the user's active tab and never adopts a user tab implicitly", async () => {
+    const meta = { session: "Agent A" };
+    const noTab = await registry.execute("read_page", {}, "native", meta);
+    expect(noTab.success).toBe(false);
+    expect(noTab.errorCode).toBe("tab_not_found");
+    expect(noTab.error).toContain("navigate");
+
+    // Explicit tabId on the user's tab is honoured ...
+    const explicit = await registry.execute("get_page_text", { tabId: 101 }, "native", meta);
+    expect(explicit.success).toBe(true);
+    // ... but not adopted as the session's working tab
+    const after = await registry.execute("get_page_text", {}, "native", meta);
+    expect(after.success).toBe(false);
+    expect(after.errorCode).toBe("tab_not_found");
+
+    // Side Panel (the user) keeps using the active tab
+    expect((await registry.execute("get_page_text", {}, "sidepanel")).success).toBe(true);
+  });
+
+  it("gives each agent session its own tab group and working tab", async () => {
+    env.chromeMock.tabGroups.update.mockClear();
+    const a = await registry.execute("tabs_create", { url: "https://a.example" }, "native", { session: "Claude Code · 1111" });
+    const b = await registry.execute("tabs_create", { url: "https://b.example" }, "native", { session: "Codex · 2222" });
+    const titles = env.chromeMock.tabGroups.update.mock.calls.map((c: unknown[]) => (c[1] as { title?: string }).title);
+    expect(titles).toEqual(expect.arrayContaining(["Claude Code · 1111", "Codex · 2222"]));
+
+    const aId = (a.data as { id: number }).id;
+    const bId = (b.data as { id: number }).id;
+    env.chromeMock.scripting.executeScript.mockClear();
+    await registry.execute("get_page_text", {}, "native", { session: "Codex · 2222" });
+    expect(env.chromeMock.scripting.executeScript).toHaveBeenCalledWith(
+      expect.objectContaining({ target: expect.objectContaining({ tabId: bId }) })
+    );
+    const ctx = await registry.execute("tabs_context", {}, "native", { session: "Claude Code · 1111" });
+    expect(ctx.output).toContain(`[${aId}] (YOUR TAB)`);
+    expect((ctx.data as { agentTabId?: number }).agentTabId).toBe(aId);
+    const activity = registry.getLogs()[0];
+    expect(activity?.session).toBe("Claude Code · 1111");
+  });
+
+  it("keeps the legacy active-tab behaviour when agentTabPolicy is 'active_tab'", async () => {
+    await permissions.load();
+    await permissions.updateSettings({ agentTabPolicy: "active_tab" });
+    const res = await registry.execute("get_page_text", {}, "native", { session: "Legacy" });
+    expect(res.success).toBe(true);
+    expect(env.chromeMock.scripting.executeScript).toHaveBeenCalledWith(
+      expect.objectContaining({ target: expect.objectContaining({ tabId: 101 }) })
+    );
+  });
+
+  it("forwards the bridge session label from tool_request to the registry", async () => {
+    env.chromeMock.tabGroups.update.mockClear();
+    const replies: BridgeOutgoingMessage[] = [];
+    await bridge.handleIncomingMessage(
+      JSON.stringify({
+        type: "tool_request",
+        id: "s-1",
+        tool: "tabs_create",
+        args: { url: "https://example.com" },
+        session: "  My Script  "
+      }),
+      "native",
+      (m) => replies.push(m)
+    );
+    expect(replies[0]?.type).toBe("tool_response");
+    expect(env.chromeMock.tabGroups.update).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ title: "My Script" })
+    );
   });
 
   it("does not reset interval schedule alarms on every service-worker start", async () => {

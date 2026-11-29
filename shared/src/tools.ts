@@ -255,7 +255,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     category: "navigation",
     riskLevel: "write",
     description:
-      "Navigate a tab to a URL (auto-adds https://) or go 'back', 'forward', or 'reload' in history.",
+      "Navigate a tab to a URL (auto-adds https://) or go 'back', 'forward', or 'reload'. Without tabId it uses this session's own tab; on the first call it opens one in the session's tab group (never the user's tab).",
     inputSchema: {
       type: "object",
       properties: {
@@ -276,7 +276,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     category: "navigation",
     riskLevel: "read",
     description:
-      "Get metadata for open tabs and windows (or only the Browsme tab group when accessScope is 'tab_group').",
+      "List open tabs and windows. Marks YOUR TAB (this agent session's working tab, kept in a tab group named after the session) and the user's active tab. Do not act on other tabs unless the user asked.",
     inputSchema: {
       type: "object",
       properties: {
@@ -290,7 +290,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     name: "tabs_create",
     category: "navigation",
     riskLevel: "write",
-    description: "Open a new browser tab, optionally navigating to a URL and activating or grouping it.",
+    description:
+      "Open a new background tab in this agent session's own tab group (named after the session) and make it the session's working tab.",
     inputSchema: {
       type: "object",
       properties: {

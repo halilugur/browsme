@@ -1,4 +1,5 @@
 import type { ToolResult } from "@browsme/shared";
+import { NoAgentTabError } from "../tabs.js";
 import type { ToolContext } from "./context.js";
 
 function normalizeDestinationUrl(raw: string): string {
@@ -48,10 +49,21 @@ export async function handleNavigate(
   }
 
   const settings = ctx.permissions.getSettings();
-  const tab = await ctx.tabs.resolveTabId(
-    typeof args.tabId === "number" ? args.tabId : undefined,
-    settings
-  );
+  const lowerUrl = rawUrl.toLowerCase();
+  const isHistoryNav = lowerUrl === "back" || lowerUrl === "forward" || lowerUrl === "reload";
+  let tab: chrome.tabs.Tab;
+  let createdTab = false;
+  try {
+    tab = await ctx.tabs.resolveTabId(typeof args.tabId === "number" ? args.tabId : undefined, settings);
+  } catch (err) {
+    if (!(err instanceof NoAgentTabError) || isHistoryNav) throw err;
+    // First navigation of an agent session: open its own tab (in the session's
+    // tab group) instead of navigating away from a page the user is on.
+    const info = await ctx.tabs.createTab(settings, { url: "about:blank", active: false });
+    ctx.tabs.markAgentCreated(info.id);
+    tab = await chrome.tabs.get(info.id);
+    createdTab = true;
+  }
   const tabId = tab.id!;
   const wait = args.waitUntilLoad !== false;
   const beforeunloadPolicy =
@@ -87,12 +99,13 @@ export async function handleNavigate(
   const updated = await chrome.tabs.get(tabId);
   return {
     success: true,
-    output: `Navigated tab ${tabId} to ${updated.url || rawUrl}.${beforeunloadOutcome ? ` (beforeunload ${beforeunloadOutcome.action})` : ""}`,
+    output: `${createdTab ? `Opened tab ${tabId} in the '${ctx.tabs.groupTitleFor(settings, ctx.session)}' group and navigated` : `Navigated tab ${tabId}`} to ${updated.url || rawUrl}.${beforeunloadOutcome ? ` (beforeunload ${beforeunloadOutcome.action})` : ""}`,
     data: {
       tabId,
       url: updated.url,
       title: updated.title,
       status: updated.status,
+      ...(createdTab ? { createdTab: true, groupTitle: ctx.tabs.groupTitleFor(settings, ctx.session) } : {}),
       ...(beforeunloadOutcome ? { beforeunloadOutcome } : {})
     }
   };
@@ -106,11 +119,34 @@ export async function handleTabsContext(
   const preferred = typeof args.tabId === "number" ? args.tabId : undefined;
   const snapshot = await ctx.tabs.getContext(settings, preferred);
   const includeWindows = args.includeWindows !== false;
+  const agentTabId = ctx.source === "sidepanel" ? undefined : ctx.tabs.getAgentCurrentTab();
 
-  const lines = snapshot.tabs.map(
-    (t) =>
-      `${t.id === snapshot.activeTabId ? "*" : " "} [${t.id}] (win=${t.windowId}, grp=${t.groupId}) ${t.title || "(untitled)"} — ${t.url}`
-  );
+  const groupTitles = new Map<number, string>();
+  for (const gid of new Set(snapshot.tabs.map((t) => t.groupId).filter((g) => g >= 0))) {
+    try {
+      const g = await chrome.tabGroups.get(gid);
+      if (g?.title) groupTitles.set(gid, g.title);
+    } catch {
+      // Ignore
+    }
+  }
+  const ownGroup = ctx.tabs.groupTitleFor(settings, ctx.session);
+
+  const lines = snapshot.tabs.map((t) => {
+    const marks = [
+      t.id === agentTabId ? "YOUR TAB" : "",
+      t.id === snapshot.activeTabId ? "user-active" : ""
+    ].filter(Boolean);
+    const group = groupTitles.get(t.groupId);
+    return `[${t.id}]${marks.length ? ` (${marks.join(", ")})` : ""}${group ? ` {group: ${group}}` : ""} ${t.title || "(untitled)"} — ${t.url}`;
+  });
+  if (ctx.source !== "sidepanel") {
+    lines.unshift(
+      agentTabId !== undefined
+        ? `Your session tab: ${agentTabId} (group '${ownGroup}'). Other tabs belong to the user — only pass their tabId when the user asked you to work on them.`
+        : `No tab of your own yet: call navigate {url} or tabs_create {url} (opens in the '${ownGroup}' group).`
+    );
+  }
 
   return {
     success: true,
@@ -118,8 +154,10 @@ export async function handleTabsContext(
     data: {
       accessScope: settings.accessScope,
       activeTabId: snapshot.activeTabId,
+      ...(agentTabId !== undefined ? { agentTabId } : {}),
+      sessionGroup: ownGroup,
       tabCount: snapshot.tabs.length,
-      tabs: snapshot.tabs,
+      tabs: snapshot.tabs.map((t) => ({ ...t, ...(groupTitles.get(t.groupId) ? { groupTitle: groupTitles.get(t.groupId) } : {}) })),
       ...(includeWindows ? { windows: snapshot.windows } : {})
     }
   };
@@ -148,7 +186,7 @@ export async function handleTabsCreate(
 
   return {
     success: true,
-    output: `Created tab ${tab.id}${tab.url ? ` (${tab.url})` : ""}.`,
+    output: `Created tab ${tab.id}${tab.url ? ` (${tab.url})` : ""}${tab.groupId >= 0 ? ` in the '${ctx.tabs.groupTitleFor(settings, ctx.session)}' group` : ""}.`,
     data: tab
   };
 }

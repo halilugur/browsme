@@ -445,13 +445,21 @@ function renderActivityStrip(): HTMLElement {
         ? tl(" · tab #{id}{title}", { id: latest.tabId, title: tab?.title ? ` (${tab.title.slice(0, 28)})` : "" })
         : "";
     const extra = running.length > 1 ? ` +${running.length - 1}` : "";
-    text = tl("Agent active: {label}{where} · {ago} · via {source}{extra}", {
-      label: tl(latest.label),
-      where,
-      ago: formatAgo(Date.now() - latest.startedAt),
-      source: latest.source,
-      extra
-    });
+    text = latest.session
+      ? tl("Agent active ({session}): {label}{where} · {ago}{extra}", {
+          session: latest.session,
+          label: tl(latest.label),
+          where,
+          ago: formatAgo(Date.now() - latest.startedAt),
+          extra
+        })
+      : tl("Agent active: {label}{where} · {ago} · via {source}{extra}", {
+          label: tl(latest.label),
+          where,
+          ago: formatAgo(Date.now() - latest.startedAt),
+          source: latest.source,
+          extra
+        });
   } else if (snap?.lastActivityAt) {
     text = tl("Agent idle · last action {ago} ago", { ago: formatAgo(Date.now() - snap.lastActivityAt) });
   } else {
@@ -1566,7 +1574,7 @@ function renderActivityTab(): HTMLElement {
             { style: "display:inline-flex;align-items:center;gap:6px;" },
             el("span", { class: `badge ${log.success ? "ok" : "err"}` }, log.success ? "OK" : "ERR"),
             el("strong", { class: "mono", style: "font-size:11.5px;" }, log.tool),
-            el("span", { class: "muted", style: "font-size:10.5px;" }, log.source)
+            el("span", { class: "muted", style: "font-size:10.5px;" }, log.session ? `${log.source} · ${log.session}` : log.source)
           ),
           el("span", { class: "muted mono", style: "font-size:10.5px;" }, `${log.durationMs}ms`)
         ),

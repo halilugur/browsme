@@ -1,5 +1,12 @@
 export type AccessScope = "all_tabs" | "tab_group";
 
+/**
+ * own_tabs (default): agents only act implicitly on tabs they opened (in their
+ * session's tab group); a call without tabId never falls back to the user's
+ * active tab. active_tab: legacy behaviour (implicit calls use the active tab).
+ */
+export type AgentTabPolicy = "own_tabs" | "active_tab";
+
 export type PermissionMode =
   | "autonomous"
   | "confirm_sensitive"
@@ -44,6 +51,7 @@ export interface BrowsmeSettings {
   /** Schema version for migrations of stored settings. */
   settingsVersion?: number;
   accessScope: AccessScope;
+  agentTabPolicy?: AgentTabPolicy;
   autoGroupNewTabs: boolean;
   defaultGroupTitle: string;
   defaultGroupColor:
@@ -79,6 +87,7 @@ export const DEFAULT_SENSITIVE_TOOLS: string[] = [
 export const DEFAULT_SETTINGS: BrowsmeSettings = {
   settingsVersion: SETTINGS_VERSION,
   accessScope: "all_tabs",
+  agentTabPolicy: "own_tabs",
   autoGroupNewTabs: true,
   defaultGroupTitle: "Browsme",
   defaultGroupColor: "cyan",
@@ -345,6 +354,8 @@ export type ToolExecutionSource =
 export interface AgentActivityEntry {
   tool: string;
   label: string;
+  /** Caller session label (also the name of its tab group). */
+  session?: string;
   tabId?: number;
   source: ToolExecutionSource;
   startedAt: number;
@@ -354,6 +365,7 @@ export interface ToolExecutionLogEntry {
   id: string;
   tool: string;
   source: ToolExecutionSource;
+  session?: string;
   tabId?: number;
   url?: string;
   argsSummary: string;

@@ -25,6 +25,7 @@ Browsme gives AI agents, MCP clients, CLI scripts, and human operators full loca
 - **Native-Host-First Architecture:** Chrome spawns `com.browsme.host` over `stdio`, and the Native Host embeds the local HTTP/CLI/MCP bridge at `http://127.0.0.1:9229` automatically — no separate background daemon required.
 - **Optional WebSocket & Hybrid Modes:** Switch between **Native Host** (default), **WebSocket** (for remote/Docker/VM setups), or **Both** directly in Options.
 - **38 Local Automation Tools:** Full mouse/keyboard input (including Unicode & macOS text editing chords), HTML5 drag-and-drop, CSS-selector / ref / coordinate targeting, set-of-marks screenshots, multi-step batching, cross-frame accessibility refs (heuristic DOM tree or Chrome's real accessibility tree), semantic element search (any script, incl. Turkish), JS execution with top-level `await` in any frame (incl. cross-origin iframes, CSP-safe), console/network diagnostics, clipboard, browser storage/cookies/downloads (with completion waiting), PDF export, and GIF recording.
+- **Agents stay out of your tabs:** every agent session (each MCP client window, the CLI, a script) gets its own tab group named after it — e.g. `Claude Code · 3fa2` — and its own working tab. A call without `tabId` never falls back to the tab you are using; the first `navigate` opens the session's tab in its group. (Options → *Agents work only in their own tabs* restores the old active-tab behaviour.)
 - **Take over at any time:** "Take over" in the page banner or Side Panel pauses the agent (its calls wait, then get a `paused` error) while you use the page; "Resume" hands control back. Stop aborts immediately.
 - **Localized UI:** Side Panel, Options, page overlays and notifications follow the browser language (English / Türkçe).
 - **Safety & Permission Guardrails:** Supports `autonomous`, `confirm_sensitive`, and `ask_per_domain` approval modes with visual crosshair target previews, wildcard allow/block URL patterns, and sensitive parameter redaction in network logs.
@@ -118,6 +119,7 @@ npm run browsme -- computer '{"action":"screenshot","scale":1}' --out shot.png
 
 Environment variables:
 - `BROWSME_BRIDGE_URL` (default `http://127.0.0.1:9229`)
+- `BROWSME_SESSION` / `--session NAME` — agent session name, also the title of its tab group (CLI default `CLI`; the MCP server defaults to the client name plus a short id, e.g. `Claude Code · 3fa2`). HTTP callers may send `"session"` in the body or an `X-Browsme-Session` header.
 - `BROWSME_TOKEN` — Bearer token, required when an **API Token** is set in Options → Bridge & MCP (the extension hands that token to the Native Host, so the HTTP API, CLI and MCP all require it). For a standalone `browsme-bridge` daemon the env variable itself sets the token.
 
 ### MCP Server (`browsme-mcp`)

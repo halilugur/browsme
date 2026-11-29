@@ -1,6 +1,6 @@
 import readline from "node:readline";
 import { TOOL_DEFINITIONS, type ToolResult } from "@browsme/shared";
-import { handleMcpMessage, type McpRequest } from "./mcpCore.js";
+import { handleMcpMessage, mcpSessionLabel, type McpRequest } from "./mcpCore.js";
 
 const baseUrl = (process.env.BROWSME_BRIDGE_URL || "http://127.0.0.1:9229").replace(/\/$/, "");
 const token = process.env.BROWSME_TOKEN || "";
@@ -22,11 +22,14 @@ async function listTools() {
   return TOOL_DEFINITIONS;
 }
 
-async function callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+// Each MCP server process is one agent session with its own tab group.
+let sessionLabel = process.env.BROWSME_SESSION?.trim() || "";
+
+async function callTool(name: string, args: Record<string, unknown>, session?: string): Promise<ToolResult> {
   const res = await fetch(`${baseUrl}/api/tool`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders() },
-    body: JSON.stringify({ tool: name, args })
+    body: JSON.stringify({ tool: name, args, ...(session ? { session } : {}) })
   });
   if (res.status === 401) {
     return {
@@ -51,6 +54,11 @@ rl.on("line", async (line) => {
     );
     return;
   }
-  const resp = await handleMcpMessage(req, { listTools, callTool });
+  if (req.method === "initialize" && !sessionLabel) {
+    const info = req.params?.clientInfo as { name?: unknown } | undefined;
+    sessionLabel = mcpSessionLabel(info?.name);
+  }
+  if (!sessionLabel) sessionLabel = mcpSessionLabel(undefined);
+  const resp = await handleMcpMessage(req, { listTools, callTool }, sessionLabel);
   if (resp) process.stdout.write(JSON.stringify(resp) + "\n");
 });

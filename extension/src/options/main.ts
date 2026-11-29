@@ -179,6 +179,7 @@ function render(): void {
   renderScopeCards();
 
   const autoGroupSwitch = makeSwitch(s.autoGroupNewTabs);
+  const ownTabsSwitch = makeSwitch((s.agentTabPolicy ?? "own_tabs") === "own_tabs");
   const groupTitle = el("input", { type: "text", value: s.defaultGroupTitle });
 
   const swatchRow = el("div", { class: "swatch-row" });
@@ -207,6 +208,7 @@ function render(): void {
     void savePatch({
       accessScope: selectedScope,
       autoGroupNewTabs: autoGroupSwitch.input.checked,
+      agentTabPolicy: ownTabsSwitch.input.checked ? "own_tabs" : "active_tab",
       defaultGroupTitle: groupTitle.value.trim() || "Browsme",
       defaultGroupColor: selectedColor
     });
@@ -222,6 +224,21 @@ function render(): void {
       el("p", {}, tl("Control which tabs Browsme can reach and how newly opened tabs are organized."))
     ),
     scopeCardsWrap,
+    el(
+      "label",
+      { class: "toggle-item" },
+      el(
+        "div",
+        { class: "toggle-label" },
+        el("strong", {}, tl("Agents work only in their own tabs")),
+        el(
+          "span",
+          {},
+          tl("Each agent session opens its own tabs in a tab group named after it (e.g. \u201cClaude Code \u00b7 3fa2\u201d). A call without a tab never falls back to the tab you are using.")
+        )
+      ),
+      ownTabsSwitch.node
+    ),
     el(
       "label",
       { class: "toggle-item" },

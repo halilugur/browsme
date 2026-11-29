@@ -39,6 +39,18 @@ export interface BridgeToolRequest {
   tool: string;
   args: Record<string, unknown>;
   tabId?: number;
+  /**
+   * Caller session label (e.g. "Claude Code · 3fa2"). Each session gets its own
+   * "current tab" and its own tab group named after it.
+   */
+  session?: string;
+}
+
+/** Normalise a caller-supplied session label (or undefined when empty). */
+export function normalizeSessionLabel(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.replace(/[\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
+  return cleaned || undefined;
 }
 
 export interface BridgeToolResponse {
@@ -304,7 +316,8 @@ export function parseBridgeMessage(
         id: msg.id,
         tool: msg.tool,
         args,
-        tabId: typeof msg.tabId === "number" ? msg.tabId : undefined
+        tabId: typeof msg.tabId === "number" ? msg.tabId : undefined,
+        session: normalizeSessionLabel(msg.session)
       }
     };
   }
@@ -372,6 +385,7 @@ export type InternalMessage =
       tool: string;
       args: Record<string, unknown>;
       source?: ToolExecutionSource;
+      session?: string;
     }
   | { type: "GET_STATE" }
   | { type: "UPDATE_SETTINGS"; settings: Partial<BrowsmeSettings> }
