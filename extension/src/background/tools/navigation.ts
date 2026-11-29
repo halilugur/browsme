@@ -64,6 +64,27 @@ export async function handleNavigate(
     tab = await chrome.tabs.get(info.id);
     createdTab = true;
   }
+
+  // An agent goes somewhere new in *its own* tab group. Pointing navigate at one
+  // of the user's tabs would take the user's page away, so the destination opens
+  // in a fresh tab of the session's group instead (reading/acting on user tabs
+  // stays allowed; allowUserTab:true when the user really asked to navigate it).
+  let redirectedFromTabId: number | undefined;
+  if (
+    !createdTab &&
+    !isHistoryNav &&
+    typeof args.tabId === "number" &&
+    args.allowUserTab !== true &&
+    ctx.source !== "sidepanel" &&
+    (settings.agentTabPolicy ?? "own_tabs") === "own_tabs" &&
+    !(await ctx.tabs.isAgentOwnedTab(tab, settings))
+  ) {
+    redirectedFromTabId = tab.id;
+    const info = await ctx.tabs.createTab(settings, { url: "about:blank", active: false });
+    ctx.tabs.markAgentCreated(info.id);
+    tab = await chrome.tabs.get(info.id);
+    createdTab = true;
+  }
   const tabId = tab.id!;
   const wait = args.waitUntilLoad !== false;
   const beforeunloadPolicy =
@@ -99,13 +120,20 @@ export async function handleNavigate(
   const updated = await chrome.tabs.get(tabId);
   return {
     success: true,
-    output: `${createdTab ? `Opened tab ${tabId} in the '${ctx.tabs.groupTitleFor(settings, ctx.session)}' group and navigated` : `Navigated tab ${tabId}`} to ${updated.url || rawUrl}.${beforeunloadOutcome ? ` (beforeunload ${beforeunloadOutcome.action})` : ""}`,
+    output: `${
+      redirectedFromTabId !== undefined
+        ? `Tab ${redirectedFromTabId} is the user's tab, so the page was opened in your own tab ${tabId} (group '${ctx.tabs.groupTitleFor(settings, ctx.session)}') instead; keep using tab ${tabId}. Navigated`
+        : createdTab
+          ? `Opened tab ${tabId} in the '${ctx.tabs.groupTitleFor(settings, ctx.session)}' group and navigated`
+          : `Navigated tab ${tabId}`
+    } to ${updated.url || rawUrl}.${beforeunloadOutcome ? ` (beforeunload ${beforeunloadOutcome.action})` : ""}`,
     data: {
       tabId,
       url: updated.url,
       title: updated.title,
       status: updated.status,
       ...(createdTab ? { createdTab: true, groupTitle: ctx.tabs.groupTitleFor(settings, ctx.session) } : {}),
+      ...(redirectedFromTabId !== undefined ? { redirectedFromTabId } : {}),
       ...(beforeunloadOutcome ? { beforeunloadOutcome } : {})
     }
   };

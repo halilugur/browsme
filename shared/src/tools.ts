@@ -260,7 +260,15 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       type: "object",
       properties: {
         url: { type: "string", description: "Destination URL or 'back' / 'forward' / 'reload'." },
-        tabId: { type: "number", description: "Target tab ID." },
+        tabId: {
+          type: "number",
+          description:
+            "Your own tab to navigate (omit to use/open your session tab). A user's tab is not navigated away: the page opens in your own tab instead."
+        },
+        allowUserTab: {
+          type: "boolean",
+          description: "Navigate the given user tab itself. Only when the user explicitly asked you to change that tab's page."
+        },
         waitUntilLoad: { type: "boolean", description: "Wait briefly for navigation to complete (default true)." },
         beforeunloadPolicy: {
           type: "string",

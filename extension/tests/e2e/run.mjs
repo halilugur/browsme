@@ -324,6 +324,17 @@ async function main() {
     const sCtx = await tool("tabs_context", {}, sess);
     check("tabs_context marks the session's tab", sCtx.output?.includes(`[${sTabId}] (YOUR TAB`), sCtx.output?.slice(0, 300));
 
+    if (pre) {
+      const preUrlBefore = (await evalExt(`chrome.tabs.get(${pre.id})`)).url;
+      const redirected = await tool("navigate", { tabId: pre.id, url: `${mainSrv.origin}/?redirected=1` }, sess);
+      const preUrlAfter = (await evalExt(`chrome.tabs.get(${pre.id})`)).url;
+      check(
+        "navigate aimed at a user's tab opens in the agent's own group instead",
+        redirected.success && redirected.data?.redirectedFromTabId === pre.id && preUrlAfter === preUrlBefore,
+        `${JSON.stringify(redirected.data)} before=${preUrlBefore} after=${preUrlAfter}`
+      );
+    }
+
     // --- table ---
     const table = await tool("extract_table", { tabId, selector: "#t" });
     check("extract_table", table.success && table.data.rows[0]?.Tool === "e2e", table.output);

@@ -7,6 +7,8 @@ description: >-
   their authenticated web accounts (GitHub, Gmail, YouTube, cloud consoles,
   dashboards), inspect pages, capture screenshots/GIFs/PDFs, or test UI in
   their real browser instead of launching a fresh unauthenticated browser.
+  Always works in its own tab group named after the agent session, never by
+  taking over the user's open tabs.
 license: Apache-2.0
 ---
 
@@ -33,48 +35,65 @@ unreachable or `"connected": false`, ask the user to reload Browsme in
 
 ## 2. How to Call Browsme Tools
 
-Every tool accepts JSON arguments over the local HTTP API or via the `browsme` CLI:
+Every call carries **your session name** — use your agent's name, e.g.
+`"Gemini CLI"` or `"Claude Code"`. Browsme opens all of your tabs in a tab group
+with that name, so the user can see exactly which tabs are yours:
 
 ```bash
-# HTTP API (recommended for scripts/curl)
+# HTTP API (recommended for scripts/curl) — always send "session"
 curl -s -X POST http://127.0.0.1:9229/api/tool \
   -H "Content-Type: application/json" \
-  -d '{"tool":"read_page","args":{"tabId":123,"filter":"interactive"}}'
+  -d '{"session":"Gemini CLI","tool":"navigate","args":{"url":"https://example.com"}}'
 
-# MCP over HTTP is also available at http://127.0.0.1:9229/mcp
+# MCP over HTTP is also available at http://127.0.0.1:9229/mcp (the session
+# name comes from your MCP client name automatically)
 
 # Workspace CLI (inside a Browsme checkout)
-node bridge/dist/cli.js <toolName> '{"arg":"value"}'
+node bridge/dist/cli.js --session "Gemini CLI" <toolName> '{"arg":"value"}'
 ```
 
 ## 3. Recommended Automation Loop
 
-1. **Work only in your own session tab.** Browsme gives your session a tab group named after it (e.g. `Claude Code · 3fa2`) and never lets a call without `tabId` touch the user's tabs — such calls fail with `tab_not_found` until you have a tab. Start with `navigate {url}` (opens your tab automatically) or `tabs_create`; `tabs_context` marks `YOUR TAB`. Only pass another tab's `tabId` when the user explicitly asks you to work on that tab. Set `BROWSME_SESSION` to choose the group name.
-   **Create your own tab quietly** so the user's personal tabs and window focus remain untouched (`active` defaults to `false`; only pass `"active":true` if the user explicitly asks to switch to the tab):
+1. **Open your own tab first — never start on the user's tab.** Your first call
+   for any web task is `navigate` (or `tabs_create`) **without `tabId`**. Browsme
+   opens a background tab in your session's tab group and returns its `tabId`;
+   use that `tabId` for every later call:
    ```json
-   {"tool":"tabs_create","args":{"url":"https://example.com","active":false}}
+   {"session":"Gemini CLI","tool":"navigate","args":{"url":"https://example.com"}}
    ```
+   → `"data":{"tabId":<YOUR_TAB>,"createdTab":true,"groupTitle":"Gemini CLI"}`
+
+   - Do **not** pick a `tabId` out of `tabs_context` to do your work in. The tabs
+     listed there belong to the user (your own one is marked `YOUR TAB`).
+   - Use a user's tab only when the user explicitly refers to it ("this page",
+     "the tab I have open"): you may read it and act on it, but to go somewhere
+     else open your own tab. (`navigate` with a user's `tabId` automatically
+     opens the page in your own tab instead; `allowUserTab:true` only if the
+     user asked you to change their tab.)
+   - Need a second page? `tabs_create {"url": ...}` — it joins your group too.
+   - `active` defaults to `false`; only pass `"active":true` if the user asks to
+     see the tab.
 2. **Wait briefly & inspect interactive elements** (`read_page` returns stable `ref_N` handles and viewport coordinates):
    ```json
-   {"tool":"read_page","args":{"tabId":123,"filter":"interactive"}}
+   {"session":"Gemini CLI","tool":"read_page","args":{"tabId":<YOUR_TAB>,"filter":"interactive"}}
    ```
-   Use `find` (`{"tool":"find","args":{"tabId":123,"query":"Create repository"}}`) when looking for a specific button/input, or `get_page_text` to read prose.
+   Use `find` (`{"tool":"find","args":{"tabId":<YOUR_TAB>,"query":"Create repository"}}`) when looking for a specific button/input, or `get_page_text` to read prose.
 3. **Interact reliably**:
-   - Fill React/Vue inputs with `form_input`: `{"tool":"form_input","args":{"tabId":123,"ref":"ref_5","value":"my-value"}}`
+   - Fill React/Vue inputs with `form_input`: `{"tool":"form_input","args":{"tabId":<YOUR_TAB>,"ref":"ref_5","value":"my-value"}}`
    - Upload local files without size limits via `file_upload` with `paths` (attached directly via CDP `DOM.setFileInputFiles`):
-     `{"tool":"file_upload","args":{"tabId":123,"ref":"ref_9","paths":["/path/to/file.zip"]}}`
+     `{"tool":"file_upload","args":{"tabId":<YOUR_TAB>,"ref":"ref_9","paths":["/path/to/file.zip"]}}`
      You can also target inputs with CSS `selector` or drag-and-drop onto `coordinate: [x, y]` (or pass inline base64 `files`, automatically chunked over Native Messaging).
    - Click, type, press keys, scroll, wait, or screenshot with `computer`:
-     - Click by ref: `{"tool":"computer","args":{"tabId":123,"action":"left_click","ref":"ref_8"}}`
-     - Click by coordinate: `{"tool":"computer","args":{"tabId":123,"action":"left_click","coordinate":[520,340]}}`
-     - Click by CSS selector (durable across reloads): `{"tool":"computer","args":{"tabId":123,"action":"left_click","selector":"button[type=submit]"}}`
-     - Not sure where to click? Take a set-of-marks screenshot and click the listed ref: `{"tool":"computer","args":{"tabId":123,"action":"screenshot","annotate":true}}`
+     - Click by ref: `{"tool":"computer","args":{"tabId":<YOUR_TAB>,"action":"left_click","ref":"ref_8"}}`
+     - Click by coordinate: `{"tool":"computer","args":{"tabId":<YOUR_TAB>,"action":"left_click","coordinate":[520,340]}}`
+     - Click by CSS selector (durable across reloads): `{"tool":"computer","args":{"tabId":<YOUR_TAB>,"action":"left_click","selector":"button[type=submit]"}}`
+     - Not sure where to click? Take a set-of-marks screenshot and click the listed ref: `{"tool":"computer","args":{"tabId":<YOUR_TAB>,"action":"screenshot","annotate":true}}`
      - Drag cards/files in HTML5 drag-and-drop UIs with `left_click_drag` (completed via CDP drag interception).
-     - For exact roles/names (ARIA-heavy apps), use `{"tool":"read_page","args":{"tabId":123,"source":"accessibility","filter":"interactive"}}`; its `ax_N` refs work in every tool that takes `ref`.
-     - Wait: `{"tool":"computer","args":{"tabId":123,"action":"wait","duration":1.5}}`
-     - Verify visually when needed: `{"tool":"computer","args":{"tabId":123,"action":"screenshot","scale":1}}`
+     - For exact roles/names (ARIA-heavy apps), use `{"tool":"read_page","args":{"tabId":<YOUR_TAB>,"source":"accessibility","filter":"interactive"}}`; its `ax_N` refs work in every tool that takes `ref`.
+     - Wait: `{"tool":"computer","args":{"tabId":<YOUR_TAB>,"action":"wait","duration":1.5}}`
+     - Verify visually when needed: `{"tool":"computer","args":{"tabId":<YOUR_TAB>,"action":"screenshot","scale":1}}`
 4. **Always close tabs you opened when finished**:
-   - Call `tabs_close` (`{"tabId":123}` or `{"closeAgentTabs":true}`) as soon as your task completes so leftover automation tabs do not accumulate — **unless** the user explicitly asked to keep the page open to read, watch, or listen to it.
+   - Call `tabs_close` (`{"tabId":<YOUR_TAB>}` or `{"closeAgentTabs":true}`) as soon as your task completes so leftover automation tabs do not accumulate — **unless** the user explicitly asked to keep the page open to read, watch, or listen to it.
 5. **Respect the user taking over**: if a call returns `errorCode: "paused"`, the user pressed **Take over**; wait and retry later instead of working around it. If a click output says a file picker was suppressed, use `file_upload` on that input.
 6. **Stop gracefully when blocked**:
    - If a site requires sign-in, 2FA, payment confirmation, or a CAPTCHA/anti-bot gate, **never attempt to bypass it**. Pause and ask the user to complete that step in Chrome, then continue after they confirm.

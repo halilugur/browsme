@@ -1532,6 +1532,46 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     expect(activity?.session).toBe("Claude Code · 1111");
   });
 
+  it("navigate aimed at a user's tab opens the page in the agent's own grouped tab instead", async () => {
+    env.chromeMock.tabs.update.mockClear();
+    env.chromeMock.tabGroups.update.mockClear();
+    const nav = await registry.execute(
+      "navigate",
+      { tabId: 101, url: "https://github.com" },
+      "native",
+      { session: "Gemini CLI" }
+    );
+    expect(nav.success).toBe(true);
+    const data = nav.data as { tabId: number; redirectedFromTabId?: number; createdTab?: boolean };
+    expect(data.redirectedFromTabId).toBe(101);
+    expect(data.tabId).not.toBe(101);
+    expect(nav.output).toContain("is the user's tab");
+    expect(env.chromeMock.tabs.update).not.toHaveBeenCalledWith(101, expect.objectContaining({ url: expect.anything() }));
+    expect(env.chromeMock.tabGroups.update).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ title: "Gemini CLI" })
+    );
+    // The agent keeps working in its own tab afterwards
+    env.chromeMock.scripting.executeScript.mockClear();
+    await registry.execute("get_page_text", {}, "native", { session: "Gemini CLI" });
+    expect(env.chromeMock.scripting.executeScript).toHaveBeenCalledWith(
+      expect.objectContaining({ target: expect.objectContaining({ tabId: data.tabId }) })
+    );
+
+    // Reading/acting on the user's tab stays allowed
+    expect((await registry.execute("get_page_text", { tabId: 101 }, "native", { session: "Gemini CLI" })).success).toBe(true);
+
+    // Explicit opt-in navigates the user's tab
+    const forced = await registry.execute(
+      "navigate",
+      { tabId: 101, url: "https://example.net", allowUserTab: true },
+      "native",
+      { session: "Gemini CLI" }
+    );
+    expect((forced.data as { tabId: number }).tabId).toBe(101);
+    expect(env.chromeMock.tabs.update).toHaveBeenCalledWith(101, { url: "https://example.net" });
+  });
+
   it("keeps the legacy active-tab behaviour when agentTabPolicy is 'active_tab'", async () => {
     await permissions.load();
     await permissions.updateSettings({ agentTabPolicy: "active_tab" });
