@@ -255,19 +255,14 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     category: "navigation",
     riskLevel: "write",
     description:
-      "Navigate a tab to a URL (auto-adds https://) or go 'back', 'forward', or 'reload'. Without tabId it uses this session's own tab; on the first call it opens one in the session's tab group (never the user's tab).",
+      "Navigate a tab to a URL (auto-adds https://) or go 'back', 'forward', or 'reload'. Without tabId it uses this session's tab, opening one in the session's tab group on first use.",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "Destination URL or 'back' / 'forward' / 'reload'." },
         tabId: {
           type: "number",
-          description:
-            "Your own tab to navigate (omit to use/open your session tab). A user's tab is not navigated away: the page opens in your own tab instead."
-        },
-        allowUserTab: {
-          type: "boolean",
-          description: "Navigate the given user tab itself. Only when the user explicitly asked you to change that tab's page."
+          description: "Tab in your session group to navigate (omit to use your session tab, created on first use)."
         },
         waitUntilLoad: { type: "boolean", description: "Wait briefly for navigation to complete (default true)." },
         beforeunloadPolicy: {
@@ -284,12 +279,17 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     category: "navigation",
     riskLevel: "read",
     description:
-      "List open tabs and windows. Marks YOUR TAB (this agent session's working tab, kept in a tab group named after the session) and the user's active tab. Do not act on other tabs unless the user asked.",
+      "Get this session's tab group and the tab IDs inside it. CRITICAL: call it at least once before other browser tools so you know which tabs exist. Agents only see and can only target tabs in their own group (named after the session); each new conversation should open its own tab (createIfEmpty: true, tabs_create or navigate) rather than reuse tabs, unless the user asks. The Side Panel sees all tabs.",
     inputSchema: {
       type: "object",
       properties: {
         tabId: { type: "number", description: "Optional reference tab ID." },
-        includeWindows: { type: "boolean", description: "Include open window metadata (default true)." }
+        includeWindows: { type: "boolean", description: "Include open window metadata (default true)." },
+        createIfEmpty: {
+          type: "boolean",
+          description:
+            "Agents: create this session's tab group with an empty tab if it does not exist yet (no effect if it exists)."
+        }
       },
       required: []
     }
@@ -310,7 +310,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
             "Whether to focus/activate the newly created tab (default false — opens quietly in the background without stealing window focus; only pass true when the user explicitly asks to view the tab)."
         },
         windowId: { type: "number", description: "Target window ID." },
-        group: { type: "boolean", description: "Add to the Browsme tab group." }
+        group: { type: "boolean", description: "Add to the Browsme tab group (agents: always their session group)." }
       },
       required: []
     }

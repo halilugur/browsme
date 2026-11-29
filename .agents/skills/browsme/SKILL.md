@@ -7,8 +7,8 @@ description: >-
   their authenticated web accounts (GitHub, Gmail, YouTube, cloud consoles,
   dashboards), inspect pages, capture screenshots/GIFs/PDFs, or test UI in
   their real browser instead of launching a fresh unauthenticated browser.
-  Always works in its own tab group named after the agent session, never by
-  taking over the user's open tabs.
+  Works only inside its own tab group named after the agent session; the user
+  shares a tab by dragging it into that group.
 license: Apache-2.0
 ---
 
@@ -54,23 +54,23 @@ node bridge/dist/cli.js --session "Gemini CLI" <toolName> '{"arg":"value"}'
 
 ## 3. Recommended Automation Loop
 
-1. **Open your own tab first — never start on the user's tab.** Your first call
-   for any web task is `navigate` (or `tabs_create`) **without `tabId`**. Browsme
-   opens a background tab in your session's tab group and returns its `tabId`;
-   use that `tabId` for every later call:
+1. **Work only inside your session's tab group.** Browsme binds your session to
+   one Chrome tab group named after it (e.g. `Gemini CLI`, `Claude Code · 3fa2`).
+   You can only see and target tabs in that group — any other `tabId` is refused
+   with `tab_not_found`. Start every task with:
    ```json
-   {"session":"Gemini CLI","tool":"navigate","args":{"url":"https://example.com"}}
+   {"session":"Gemini CLI","tool":"tabs_context","args":{"createIfEmpty":true}}
    ```
-   → `"data":{"tabId":<YOUR_TAB>,"createdTab":true,"groupTitle":"Gemini CLI"}`
+   → returns your group's tab IDs (an empty tab is created the first time). Then
+   `navigate` without `tabId` loads pages into your current tab; repeated
+   navigations reuse it. Use `tabs_create {"url": ...}` only when you really need
+   a second page at the same time (it joins your group).
 
-   - Do **not** pick a `tabId` out of `tabs_context` to do your work in. The tabs
-     listed there belong to the user (your own one is marked `YOUR TAB`).
-   - Use a user's tab only when the user explicitly refers to it ("this page",
-     "the tab I have open"): you may read it and act on it, but to go somewhere
-     else open your own tab. (`navigate` with a user's `tabId` automatically
-     opens the page in your own tab instead; `allowUserTab:true` only if the
-     user asked you to change their tab.)
-   - Need a second page? `tabs_create {"url": ...}` — it joins your group too.
+   - The user's own tabs are invisible to you. If the user wants you to work on
+     a page they have open, ask them to **drag that tab into your group**; it then
+     shows up in `tabs_context`. Dragging it out revokes your access.
+   - The group title shows your state to the user: ⌛ working, 🔔 waiting for an
+     approval, ✅ done.
    - `active` defaults to `false`; only pass `"active":true` if the user asks to
      see the tab.
 2. **Wait briefly & inspect interactive elements** (`read_page` returns stable `ref_N` handles and viewport coordinates):
@@ -93,7 +93,7 @@ node bridge/dist/cli.js --session "Gemini CLI" <toolName> '{"arg":"value"}'
      - Wait: `{"tool":"computer","args":{"tabId":<YOUR_TAB>,"action":"wait","duration":1.5}}`
      - Verify visually when needed: `{"tool":"computer","args":{"tabId":<YOUR_TAB>,"action":"screenshot","scale":1}}`
 4. **Always close tabs you opened when finished**:
-   - Call `tabs_close` (`{"tabId":<YOUR_TAB>}` or `{"closeAgentTabs":true}`) as soon as your task completes so leftover automation tabs do not accumulate — **unless** the user explicitly asked to keep the page open to read, watch, or listen to it.
+   - Call `tabs_close` (`{"tabId":<YOUR_TAB>}` or `{"closeAgentTabs":true}` — closes the tabs you opened, never tabs the user shared) when your task completes — **unless** the user asked to keep the page open to read, watch, or listen to it.
 5. **Respect the user taking over**: if a call returns `errorCode: "paused"`, the user pressed **Take over**; wait and retry later instead of working around it. If a click output says a file picker was suppressed, use `file_upload` on that input.
 6. **Stop gracefully when blocked**:
    - If a site requires sign-in, 2FA, payment confirmation, or a CAPTCHA/anti-bot gate, **never attempt to bypass it**. Pause and ask the user to complete that step in Chrome, then continue after they confirm.

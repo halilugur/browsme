@@ -82,7 +82,7 @@ describe("Permission policy evaluation", () => {
     const merged = { ...structuredClone(DEFAULT_SETTINGS), ...stored } as BrowsmeSettings;
     const migrated = migrateSettings(merged, stored as Partial<BrowsmeSettings>);
     expect(migrated.indicators.showStatusBanner).toBe(true);
-    expect(migrated.settingsVersion).toBe(2);
+    expect(migrated.settingsVersion).toBe(3);
     // A user who turns it off again on v2 keeps it off
     const v2 = { ...migrated, indicators: { ...migrated.indicators, showStatusBanner: false } };
     expect(migrateSettings(v2, v2).indicators.showStatusBanner).toBe(false);

@@ -1,5 +1,4 @@
 import type { ToolResult } from "@browsme/shared";
-import { NoAgentTabError } from "../tabs.js";
 import type { ToolContext } from "./context.js";
 
 function normalizeDestinationUrl(raw: string): string {
@@ -53,37 +52,13 @@ export async function handleNavigate(
   const isHistoryNav = lowerUrl === "back" || lowerUrl === "forward" || lowerUrl === "reload";
   let tab: chrome.tabs.Tab;
   let createdTab = false;
-  try {
+  if (ctx.tabs.scope.confined && typeof args.tabId !== "number" && !isHistoryNav) {
+    // A session without a tab gets one in its own group (serialised, never duplicated).
+    const r = (await ctx.tabs.ensureSessionTab(settings))!;
+    tab = r.tab;
+    createdTab = r.created;
+  } else {
     tab = await ctx.tabs.resolveTabId(typeof args.tabId === "number" ? args.tabId : undefined, settings);
-  } catch (err) {
-    if (!(err instanceof NoAgentTabError) || isHistoryNav) throw err;
-    // First navigation of an agent session: open its own tab (in the session's
-    // tab group) instead of navigating away from a page the user is on.
-    const info = await ctx.tabs.createTab(settings, { url: "about:blank", active: false });
-    ctx.tabs.markAgentCreated(info.id);
-    tab = await chrome.tabs.get(info.id);
-    createdTab = true;
-  }
-
-  // An agent goes somewhere new in *its own* tab group. Pointing navigate at one
-  // of the user's tabs would take the user's page away, so the destination opens
-  // in a fresh tab of the session's group instead (reading/acting on user tabs
-  // stays allowed; allowUserTab:true when the user really asked to navigate it).
-  let redirectedFromTabId: number | undefined;
-  if (
-    !createdTab &&
-    !isHistoryNav &&
-    typeof args.tabId === "number" &&
-    args.allowUserTab !== true &&
-    ctx.source !== "sidepanel" &&
-    (settings.agentTabPolicy ?? "own_tabs") === "own_tabs" &&
-    !(await ctx.tabs.isAgentOwnedTab(tab, settings))
-  ) {
-    redirectedFromTabId = tab.id;
-    const info = await ctx.tabs.createTab(settings, { url: "about:blank", active: false });
-    ctx.tabs.markAgentCreated(info.id);
-    tab = await chrome.tabs.get(info.id);
-    createdTab = true;
   }
   const tabId = tab.id!;
   const wait = args.waitUntilLoad !== false;
@@ -121,11 +96,9 @@ export async function handleNavigate(
   return {
     success: true,
     output: `${
-      redirectedFromTabId !== undefined
-        ? `Tab ${redirectedFromTabId} is the user's tab, so the page was opened in your own tab ${tabId} (group '${ctx.tabs.groupTitleFor(settings, ctx.session)}') instead; keep using tab ${tabId}. Navigated`
-        : createdTab
-          ? `Opened tab ${tabId} in the '${ctx.tabs.groupTitleFor(settings, ctx.session)}' group and navigated`
-          : `Navigated tab ${tabId}`
+      createdTab
+        ? `Opened tab ${tabId} in the '${ctx.tabs.groupTitleFor(settings, ctx.session)}' group and navigated`
+        : `Navigated tab ${tabId}`
     } to ${updated.url || rawUrl}.${beforeunloadOutcome ? ` (beforeunload ${beforeunloadOutcome.action})` : ""}`,
     data: {
       tabId,
@@ -133,7 +106,6 @@ export async function handleNavigate(
       title: updated.title,
       status: updated.status,
       ...(createdTab ? { createdTab: true, groupTitle: ctx.tabs.groupTitleFor(settings, ctx.session) } : {}),
-      ...(redirectedFromTabId !== undefined ? { redirectedFromTabId } : {}),
       ...(beforeunloadOutcome ? { beforeunloadOutcome } : {})
     }
   };
@@ -145,10 +117,41 @@ export async function handleTabsContext(
 ): Promise<ToolResult> {
   const settings = ctx.permissions.getSettings();
   const preferred = typeof args.tabId === "number" ? args.tabId : undefined;
-  const snapshot = await ctx.tabs.getContext(settings, preferred);
   const includeWindows = args.includeWindows !== false;
-  const agentTabId = ctx.source === "sidepanel" ? undefined : ctx.tabs.getAgentCurrentTab();
 
+  if (ctx.tabs.scope.confined) {
+    // Confined agents only ever see their own session group (like Claude in Chrome's tabs_context_mcp).
+    if (args.createIfEmpty === true) await ctx.tabs.ensureSessionTab(settings);
+    const snapshot = await ctx.tabs.getContext(settings, preferred);
+    const group = ctx.tabs.groupTitleFor(settings, ctx.session);
+    const currentTabId = ctx.tabs.getAgentCurrentTab();
+    const lines =
+      snapshot.tabGroupId === undefined || snapshot.tabs.length === 0
+        ? [
+            `No tab group for this session ('${group}') yet. Call tabs_context with createIfEmpty: true, or navigate {url} / tabs_create {url} to open your first tab.`
+          ]
+        : [
+            `Your session tab group '${group}' (${snapshot.tabs.length} tab(s)). Tools can only target these tabs. ` +
+              `To work on one of the user's tabs, ask the user to drag it into the '${group}' group.`,
+            ...snapshot.tabs.map(
+              (t) => `[${t.id}]${t.id === currentTabId ? " (current)" : ""} ${t.title || "(untitled)"} — ${t.url}`
+            )
+          ];
+    return {
+      success: true,
+      output: lines.join("\n"),
+      data: {
+        sessionGroup: group,
+        ...(snapshot.tabGroupId !== undefined ? { tabGroupId: snapshot.tabGroupId } : {}),
+        ...(currentTabId !== undefined && snapshot.tabs.some((t) => t.id === currentTabId) ? { currentTabId } : {}),
+        tabCount: snapshot.tabs.length,
+        tabs: snapshot.tabs,
+        ...(includeWindows ? { windows: snapshot.windows } : {})
+      }
+    };
+  }
+
+  const snapshot = await ctx.tabs.getContext(settings, preferred);
   const groupTitles = new Map<number, string>();
   for (const gid of new Set(snapshot.tabs.map((t) => t.groupId).filter((g) => g >= 0))) {
     try {
@@ -158,23 +161,10 @@ export async function handleTabsContext(
       // Ignore
     }
   }
-  const ownGroup = ctx.tabs.groupTitleFor(settings, ctx.session);
-
   const lines = snapshot.tabs.map((t) => {
-    const marks = [
-      t.id === agentTabId ? "YOUR TAB" : "",
-      t.id === snapshot.activeTabId ? "user-active" : ""
-    ].filter(Boolean);
     const group = groupTitles.get(t.groupId);
-    return `[${t.id}]${marks.length ? ` (${marks.join(", ")})` : ""}${group ? ` {group: ${group}}` : ""} ${t.title || "(untitled)"} — ${t.url}`;
+    return `${t.id === snapshot.activeTabId ? "*" : " "} [${t.id}]${group ? ` {group: ${group}}` : ""} ${t.title || "(untitled)"} — ${t.url}`;
   });
-  if (ctx.source !== "sidepanel") {
-    lines.unshift(
-      agentTabId !== undefined
-        ? `Your session tab: ${agentTabId} (group '${ownGroup}'). Other tabs belong to the user — only pass their tabId when the user asked you to work on them.`
-        : `No tab of your own yet: call navigate {url} or tabs_create {url} (opens in the '${ownGroup}' group).`
-    );
-  }
 
   return {
     success: true,
@@ -182,8 +172,6 @@ export async function handleTabsContext(
     data: {
       accessScope: settings.accessScope,
       activeTabId: snapshot.activeTabId,
-      ...(agentTabId !== undefined ? { agentTabId } : {}),
-      sessionGroup: ownGroup,
       tabCount: snapshot.tabs.length,
       tabs: snapshot.tabs.map((t) => ({ ...t, ...(groupTitles.get(t.groupId) ? { groupTitle: groupTitles.get(t.groupId) } : {}) })),
       ...(includeWindows ? { windows: snapshot.windows } : {})
@@ -232,7 +220,16 @@ export async function handleTabsClose(
   }
 
   let closedAgentIds: number[] = [];
-  if (args.closeAgentTabs === true) {
+  if (args.closeAgentTabs === true && ctx.tabs.scope.confined) {
+    // Close this session's own tabs; tabs the user dragged into the group stay open.
+    const gid = await ctx.tabs.getSessionGroupId();
+    const members = gid === null ? [] : await chrome.tabs.query({ groupId: gid });
+    const own = members
+      .filter((t) => t.id !== undefined && t.groupId === gid && ctx.tabs.isAgentCreated(t.id) && !t.audible && !t.pinned)
+      .map((t) => t.id!);
+    if (own.length > 0) await ctx.tabs.closeTabs(own);
+    closedAgentIds = own;
+  } else if (args.closeAgentTabs === true) {
     closedAgentIds = await ctx.tabs.closeAgentCreatedTabs({ skipAudible: true });
     for (const id of closedAgentIds) {
       explicitIds.delete(id);

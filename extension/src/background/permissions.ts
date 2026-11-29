@@ -278,6 +278,12 @@ export function migrateSettings(
     next.indicators.showStatusBanner = true;
     next.indicators.playNotificationSound = false;
   }
+  if (from < 3) {
+    // v3: agents work in persistent session tab groups. Auto-closing their tabs
+    // after 30s idle closed them while the model was still thinking, and the
+    // next step reopened the page in a new tab.
+    if (next.indicators.autoCloseAgentTabsSec === 30) next.indicators.autoCloseAgentTabsSec = 0;
+  }
   next.settingsVersion = SETTINGS_VERSION;
   return next;
 }

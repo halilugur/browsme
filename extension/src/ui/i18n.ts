@@ -197,8 +197,8 @@ const TR: Record<string, string> = {
     "Ayarlıysa her yerel köprü isteği bu token'ı göndermelidir. CLI ve MCP sunucusu için BROWSME_TOKEN olarak kullanın. Boş = yerel her süreç tarayıcıyı kontrol edebilir.",
   "{n} saved workflow shortcut(s).": "{n} kayıtlı iş akışı kısayolu.",
   "Agents work only in their own tabs": "Ajanlar yalnızca kendi sekmelerinde çalışsın",
-  "Each agent session opens its own tabs in a tab group named after it (e.g. \u201cClaude Code \u00b7 3fa2\u201d). A call without a tab never falls back to the tab you are using.":
-    "Her ajan oturumu kendi sekmelerini, oturumun adını taşıyan bir sekme grubunda açar (ör. \u201cClaude Code \u00b7 3fa2\u201d). Sekme belirtilmeyen bir çağrı asla sizin kullandığınız sekmeye düşmez.",
+  "Each agent session works only inside its own tab group named after it (e.g. \u201cClaude Code \u00b7 3fa2\u201d) and cannot see or touch your other tabs. To share a tab with an agent, drag it into that group; drag it out to take it back.":
+    "Her ajan oturumu yalnızca kendi adını taşıyan sekme grubunda çalışır (ör. \u201cClaude Code \u00b7 3fa2\u201d) ve diğer sekmelerinizi göremez, dokunamaz. Bir sekmeyi ajanla paylaşmak için o gruba sürükleyin; geri almak için gruptan çıkarın.",
   "Agent active ({session}): {label}{where} · {ago}{extra}": "Ajan çalışıyor ({session}): {label}{where} · {ago}{extra}",
 
   // ---- Page overlays (content scripts) ----

@@ -234,7 +234,7 @@ function render(): void {
         el(
           "span",
           {},
-          tl("Each agent session opens its own tabs in a tab group named after it (e.g. \u201cClaude Code \u00b7 3fa2\u201d). A call without a tab never falls back to the tab you are using.")
+          tl("Each agent session works only inside its own tab group named after it (e.g. \u201cClaude Code \u00b7 3fa2\u201d) and cannot see or touch your other tabs. To share a tab with an agent, drag it into that group; drag it out to take it back.")
         )
       ),
       ownTabsSwitch.node
@@ -546,7 +546,7 @@ function render(): void {
   const autoCloseInp = el("input", {
     type: "number",
     min: "0",
-    value: String(s.indicators.autoCloseAgentTabsSec ?? 30)
+    value: String(s.indicators.autoCloseAgentTabsSec ?? 0)
   });
 
   const saveVisualsBtn = el("button", { class: "primary" }, icon("check", 14), tl("Save Indicator Settings"));

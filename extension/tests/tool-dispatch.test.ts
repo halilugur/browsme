@@ -20,11 +20,18 @@ function installChromeMock() {
   let shadowFallbackDom = false;
   let simulateSelectHit = false;
 
+  // Tab 101 starts inside the default agent session's group ("Browsme Agent"),
+  // i.e. as if the user had dragged it in — so tool-mechanics tests can drive it
+  // from the "native" source. Confinement tests use named sessions instead.
+  const groups = new Map<number, { id: number; title?: string; color?: string; windowId: number }>([
+    [900, { id: 900, title: "Browsme Agent", color: "blue", windowId: 1 }]
+  ]);
+  let nextGroupId = 55;
   const mockTabs = [
     {
       id: 101,
       windowId: 1,
-      groupId: -1,
+      groupId: 900,
       index: 0,
       title: "Example App",
       url: "https://example.com/app",
@@ -62,8 +69,16 @@ function installChromeMock() {
       }
     },
     tabs: {
-      query: vi.fn(async () => mockTabs),
-      get: vi.fn(async (tabId: number) => mockTabs.find((t) => t.id === tabId) ?? mockTabs[0]),
+      query: vi.fn(async (q: { active?: boolean; groupId?: number } = {}) =>
+        mockTabs.filter(
+          (t) => (q.active === undefined || t.active === q.active) && (q.groupId === undefined || t.groupId === q.groupId)
+        )
+      ),
+      get: vi.fn(async (tabId: number) => {
+        const t = mockTabs.find((x) => x.id === tabId);
+        if (!t) throw new Error(`No tab with id: ${tabId}.`);
+        return t;
+      }),
       create: vi.fn(async (props: { url?: string; active?: boolean }) => {
         const id = nextTabId++;
         const created = {
@@ -96,11 +111,28 @@ function installChromeMock() {
       goBack: vi.fn(async () => {}),
       goForward: vi.fn(async () => {}),
       reload: vi.fn(async () => {}),
-      group: vi.fn(async () => 55),
-      ungroup: vi.fn(async () => {}),
+      group: vi.fn(async (opts: { tabIds: number[] | number; groupId?: number }) => {
+        const id = opts.groupId ?? nextGroupId++;
+        if (!groups.has(id)) groups.set(id, { id, windowId: 1 });
+        for (const tid of Array.isArray(opts.tabIds) ? opts.tabIds : [opts.tabIds]) {
+          const t = mockTabs.find((x) => x.id === tid);
+          if (t) t.groupId = id;
+        }
+        return id;
+      }),
+      ungroup: vi.fn(async (ids: number[] | number) => {
+        for (const tid of Array.isArray(ids) ? ids : [ids]) {
+          const t = mockTabs.find((x) => x.id === tid);
+          if (t) t.groupId = -1;
+        }
+      }),
       sendMessage: vi.fn(async () => ({ success: true }))
     },
     windows: {
+      getLastFocused: vi.fn(async () => ({ id: 1, focused: true, type: "normal" })),
+      create: vi.fn(async () => {
+        throw new Error("tests should reuse window 1");
+      }),
       getAll: vi.fn(async () => [
         { id: 1, focused: true, state: "normal", width: 1280, height: 800, tabs: mockTabs }
       ]),
@@ -114,9 +146,19 @@ function installChromeMock() {
       }))
     },
     tabGroups: {
-      query: vi.fn(async () => []),
-      get: vi.fn(async () => ({ id: 55, windowId: 1 })),
-      update: vi.fn(async () => ({}))
+      query: vi.fn(async (q: { title?: string } = {}) =>
+        Array.from(groups.values()).filter((g) => q.title === undefined || g.title === q.title)
+      ),
+      get: vi.fn(async (id: number) => {
+        const g = groups.get(id);
+        if (!g) throw new Error(`No group with id: ${id}.`);
+        return g;
+      }),
+      update: vi.fn(async (id: number, props: { title?: string; color?: string }) => {
+        const g = groups.get(id);
+        if (g) Object.assign(g, props);
+        return g ?? {};
+      })
     },
     webNavigation: {
       getAllFrames: vi.fn(async () => [
@@ -310,6 +352,7 @@ function installChromeMock() {
   return {
     chromeMock,
     mockTabs,
+    groups,
     debuggerCalls,
     setShadowFallbackDom(enabled: boolean) {
       shadowFallbackDom = enabled;
@@ -1465,111 +1508,120 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     }
   });
 
-  it("navigate without tabId opens the session's own tab instead of using the user's tab", async () => {
-    env.chromeMock.tabs.sendMessage.mockClear();
-    env.chromeMock.tabs.update.mockClear();
-    const nav = await registry.execute("navigate", { url: "https://example.org/x" }, "native", {
-      session: "Claude Code · ab12"
-    });
-    expect(nav.success).toBe(true);
-    const newTabId = (nav.data as { tabId: number; createdTab?: boolean }).tabId;
-    expect(newTabId).not.toBe(101);
-    expect((nav.data as { createdTab?: boolean }).createdTab).toBe(true);
-    expect(nav.output).toContain("'Claude Code · ab12' group");
-    // The user's tab 101 was never navigated
-    expect(env.chromeMock.tabs.update).not.toHaveBeenCalledWith(101, expect.objectContaining({ url: expect.anything() }));
-    expect(env.chromeMock.tabGroups.update).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.objectContaining({ title: "Claude Code · ab12" })
-    );
-    expect(env.chromeMock.tabs.sendMessage).toHaveBeenCalledWith(
-      newTabId,
-      expect.objectContaining({
-        type: "SHOW_AGENT_INDICATORS",
-        options: expect.objectContaining({ bannerText: "Browsme · Navigating" })
-      })
-    );
-    registry.stopAll();
+  it("confines an agent session to its own tab group: it cannot see or target the user's tabs", async () => {
+    const meta = { session: "Claude Code · ab12" };
+    const ctx0 = await registry.execute("tabs_context", {}, "native", meta);
+    expect(ctx0.output).toContain("No tab group for this session");
+    expect(ctx0.output).not.toContain("[101]");
+
+    const implicit = await registry.execute("read_page", {}, "native", meta);
+    expect(implicit.success).toBe(false);
+    expect(implicit.errorCode).toBe("tab_not_found");
+    expect(implicit.error).toContain("createIfEmpty");
+
+    for (const [tool, args] of [
+      ["get_page_text", { tabId: 101 }],
+      ["computer", { tabId: 101, action: "left_click", coordinate: [5, 5] }],
+      ["navigate", { tabId: 101, url: "https://elsewhere.example" }],
+      ["tabs_activate", { tabId: 101, bringToFront: true }],
+      ["tabs_close", { tabId: 101 }],
+      ["tabs_group", { tabIds: [101], ungroup: true }]
+    ] as const) {
+      const r = await registry.execute(tool, args as Record<string, unknown>, "native", meta);
+      expect(r.success, tool).toBe(false);
+      expect(r.errorCode, tool).toBe("tab_not_found");
+      expect(r.error, tool).toContain("drag it into the 'Claude Code · ab12' tab group");
+    }
+    // The user's tab is untouched
+    expect(env.mockTabs.find((t) => t.id === 101)?.url).toBe("https://example.com/app");
+    expect(env.mockTabs.find((t) => t.id === 101)?.groupId).toBe(900);
   });
 
-  it("never falls back to the user's active tab and never adopts a user tab implicitly", async () => {
-    const meta = { session: "Agent A" };
-    const noTab = await registry.execute("read_page", {}, "native", meta);
-    expect(noTab.success).toBe(false);
-    expect(noTab.errorCode).toBe("tab_not_found");
-    expect(noTab.error).toContain("navigate");
+  it("creates exactly one session group and tab even for parallel first calls, and reuses it", async () => {
+    const meta = { session: "Claude Code · 77aa" };
+    const before = env.mockTabs.length;
+    const results = await Promise.all([
+      registry.execute("tabs_context", { createIfEmpty: true }, "native", meta),
+      registry.execute("navigate", { url: "https://a.example" }, "native", meta),
+      registry.execute("tabs_context", { createIfEmpty: true }, "native", meta)
+    ]);
+    expect(results.filter((r) => !r.success).map((r) => r.error)).toEqual([]);
+    expect(env.mockTabs.length).toBe(before + 1);
+    const sessionTab = env.mockTabs[env.mockTabs.length - 1]!;
+    const group = env.groups.get(sessionTab.groupId)!;
+    expect(group.title).toMatch(/Claude Code · 77aa$/);
 
-    // Explicit tabId on the user's tab is honoured ...
-    const explicit = await registry.execute("get_page_text", { tabId: 101 }, "native", meta);
-    expect(explicit.success).toBe(true);
-    // ... but not adopted as the session's working tab
-    const after = await registry.execute("get_page_text", {}, "native", meta);
-    expect(after.success).toBe(false);
-    expect(after.errorCode).toBe("tab_not_found");
+    // Repeated navigations stay in the same tab
+    await registry.execute("navigate", { url: "https://b.example" }, "native", meta);
+    await registry.execute("navigate", { url: "https://c.example" }, "native", meta);
+    expect(env.mockTabs.length).toBe(before + 1);
+    expect(sessionTab.url).toBe("https://c.example");
 
-    // Side Panel (the user) keeps using the active tab
-    expect((await registry.execute("get_page_text", {}, "sidepanel")).success).toBe(true);
+    const ctx = await registry.execute("tabs_context", {}, "native", meta);
+    expect(ctx.output).toContain(`[${sessionTab.id}] (current)`);
+    expect(ctx.output).not.toContain("[101]");
+    expect((ctx.data as { tabCount: number }).tabCount).toBe(1);
+
+    // tabs_create adds a second tab to the same group
+    const extra = await registry.execute("tabs_create", { url: "https://d.example" }, "native", meta);
+    expect((extra.data as { groupId: number }).groupId).toBe(sessionTab.groupId);
   });
 
-  it("gives each agent session its own tab group and working tab", async () => {
-    env.chromeMock.tabGroups.update.mockClear();
+  it("lets the user share a tab by dragging it into the agent's group, and revoke it by dragging it out", async () => {
+    const meta = { session: "Gemini CLI" };
+    await registry.execute("tabs_context", { createIfEmpty: true }, "native", meta);
+    const gid = env.mockTabs[env.mockTabs.length - 1]!.groupId;
+    const user = env.mockTabs.find((t) => t.id === 101)!;
+
+    expect((await registry.execute("get_page_text", { tabId: 101 }, "native", meta)).success).toBe(false);
+    user.groupId = gid; // user drags the tab into the agent's group
+    expect((await registry.execute("get_page_text", { tabId: 101 }, "native", meta)).success).toBe(true);
+    expect((await registry.execute("tabs_context", {}, "native", meta)).output).toContain("[101]");
+    user.groupId = -1; // ... and drags it back out
+    expect((await registry.execute("get_page_text", { tabId: 101 }, "native", meta)).success).toBe(false);
+
+    // closeAgentTabs never closes a tab the user shared
+    user.groupId = gid;
+    const closed = await registry.execute("tabs_close", { closeAgentTabs: true }, "native", meta);
+    expect((closed.data as { closedTabIds: number[] }).closedTabIds).not.toContain(101);
+    expect(env.mockTabs.some((t) => t.id === 101)).toBe(true);
+  });
+
+  it("gives each agent session its own colored group and shows ⌛ / ✅ status in the title", async () => {
     const a = await registry.execute("tabs_create", { url: "https://a.example" }, "native", { session: "Claude Code · 1111" });
     const b = await registry.execute("tabs_create", { url: "https://b.example" }, "native", { session: "Codex · 2222" });
-    const titles = env.chromeMock.tabGroups.update.mock.calls.map((c: unknown[]) => (c[1] as { title?: string }).title);
-    expect(titles).toEqual(expect.arrayContaining(["Claude Code · 1111", "Codex · 2222"]));
+    const ga = env.groups.get((a.data as { groupId: number }).groupId)!;
+    const gb = env.groups.get((b.data as { groupId: number }).groupId)!;
+    expect(ga.id).not.toBe(gb.id);
+    expect(ga.color).not.toBe(gb.color);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ga.title).toBe("✅ Claude Code · 1111");
+    expect(gb.title).toBe("✅ Codex · 2222");
 
-    const aId = (a.data as { id: number }).id;
-    const bId = (b.data as { id: number }).id;
-    env.chromeMock.scripting.executeScript.mockClear();
-    await registry.execute("get_page_text", {}, "native", { session: "Codex · 2222" });
-    expect(env.chromeMock.scripting.executeScript).toHaveBeenCalledWith(
-      expect.objectContaining({ target: expect.objectContaining({ tabId: bId }) })
-    );
-    const ctx = await registry.execute("tabs_context", {}, "native", { session: "Claude Code · 1111" });
-    expect(ctx.output).toContain(`[${aId}] (YOUR TAB)`);
-    expect((ctx.data as { agentTabId?: number }).agentTabId).toBe(aId);
-    const activity = registry.getLogs()[0];
-    expect(activity?.session).toBe("Claude Code · 1111");
-  });
-
-  it("navigate aimed at a user's tab opens the page in the agent's own grouped tab instead", async () => {
-    env.chromeMock.tabs.update.mockClear();
-    env.chromeMock.tabGroups.update.mockClear();
-    const nav = await registry.execute(
-      "navigate",
-      { tabId: 101, url: "https://github.com" },
-      "native",
-      { session: "Gemini CLI" }
-    );
-    expect(nav.success).toBe(true);
-    const data = nav.data as { tabId: number; redirectedFromTabId?: number; createdTab?: boolean };
-    expect(data.redirectedFromTabId).toBe(101);
-    expect(data.tabId).not.toBe(101);
-    expect(nav.output).toContain("is the user's tab");
-    expect(env.chromeMock.tabs.update).not.toHaveBeenCalledWith(101, expect.objectContaining({ url: expect.anything() }));
-    expect(env.chromeMock.tabGroups.update).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.objectContaining({ title: "Gemini CLI" })
-    );
-    // The agent keeps working in its own tab afterwards
-    env.chromeMock.scripting.executeScript.mockClear();
-    await registry.execute("get_page_text", {}, "native", { session: "Gemini CLI" });
-    expect(env.chromeMock.scripting.executeScript).toHaveBeenCalledWith(
-      expect.objectContaining({ target: expect.objectContaining({ tabId: data.tabId }) })
-    );
-
-    // Reading/acting on the user's tab stays allowed
-    expect((await registry.execute("get_page_text", { tabId: 101 }, "native", { session: "Gemini CLI" })).success).toBe(true);
-
-    // Explicit opt-in navigates the user's tab
-    const forced = await registry.execute(
-      "navigate",
-      { tabId: 101, url: "https://example.net", allowUserTab: true },
-      "native",
-      { session: "Gemini CLI" }
-    );
-    expect((forced.data as { tabId: number }).tabId).toBe(101);
-    expect(env.chromeMock.tabs.update).toHaveBeenCalledWith(101, { url: "https://example.net" });
+    // While a tool runs the title carries ⌛
+    const origSend = env.chromeMock.debugger.sendCommand;
+    let release: () => void = () => {};
+    env.chromeMock.debugger.sendCommand = vi.fn((t, m, p, cb) => {
+      if (m === "Runtime.evaluate") {
+        release = () => cb({ result: { type: "number", value: 1 } });
+        return;
+      }
+      origSend(t, m, p, cb);
+    }) as never;
+    try {
+      const pending = registry.execute(
+        "javascript_tool",
+        { text: "1" },
+        "native",
+        { session: "Codex · 2222" }
+      );
+      await vi.waitFor(() => expect(gb.title).toBe("⌛ Codex · 2222"));
+      release();
+      await pending;
+      await vi.waitFor(() => expect(gb.title).toBe("✅ Codex · 2222"));
+    } finally {
+      env.chromeMock.debugger.sendCommand = origSend;
+    }
   });
 
   it("keeps the legacy active-tab behaviour when agentTabPolicy is 'active_tab'", async () => {
@@ -1599,7 +1651,7 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     expect(replies[0]?.type).toBe("tool_response");
     expect(env.chromeMock.tabGroups.update).toHaveBeenCalledWith(
       expect.any(Number),
-      expect.objectContaining({ title: "My Script" })
+      expect.objectContaining({ title: expect.stringMatching(/My Script$/) })
     );
   });
 
@@ -2014,8 +2066,8 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     const aId = (a.data as { id: number }).id;
     const b = await registry.execute("tabs_create", { url: "https://b.example" }, "websocket");
     const bId = (b.data as { id: number }).id;
-    expect(tabs.getAgentCurrentTab("native")).toBe(aId);
-    expect(tabs.getAgentCurrentTab("websocket")).toBe(bId);
+    expect(tabs.getAgentCurrentTab("native:Browsme Agent")).toBe(aId);
+    expect(tabs.getAgentCurrentTab("websocket:Browsme Agent")).toBe(bId);
     env.chromeMock.scripting.executeScript.mockClear();
     await registry.execute("get_page_text", {}, "native");
     expect(env.chromeMock.scripting.executeScript).toHaveBeenCalledWith(

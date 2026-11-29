@@ -1,34 +1,73 @@
 import type { BrowsmeSettings, FrameInfo, TabInfo, WindowInfo } from "@browsme/shared";
 
-const GROUP_COLORS: chrome.tabGroups.ColorEnum[] = [
+/**
+ * Tab model (mirrors Claude in Chrome's MCP design):
+ *
+ * - Every external agent session (an MCP connection, a CLI session, a named
+ *   HTTP/WebSocket caller) is bound to exactly one Chrome tab group, titled with
+ *   the session name and remembered in chrome.storage.session.
+ * - A confined session can only see and target tabs inside its own group.
+ *   Naming any other tab is refused; calls without tabId use the session's tab.
+ * - The user shares a tab with an agent by dragging it into the agent's group
+ *   (membership is simply Chrome's groupId), and revokes access by dragging it out.
+ * - Group creation is serialised per session, so parallel first calls never
+ *   open duplicate groups/tabs.
+ */
+
+const SESSION_GROUP_COLORS = [
   "blue",
+  "cyan",
   "green",
-  "purple",
   "orange",
-  "pink",
-  "yellow",
   "red",
-  "grey",
-  "cyan"
+  "pink",
+  "purple",
+  "grey"
 ] as chrome.tabGroups.ColorEnum[];
 
 const TAB_STATE_KEY = "browsme_tab_state";
+const STATUS_PREFIX_RE = /^(?:⌛|🔔|✅)\s*/u;
 
-/** Raised when an agent call has no tab of its own and must not borrow the user's. */
+export type SessionStatus = "running" | "attention" | "done" | "none";
+const STATUS_ICON: Record<SessionStatus, string> = { running: "⌛", attention: "🔔", done: "✅", none: "" };
+
+export function withoutStatusPrefix(title: string): string {
+  return title.replace(STATUS_PREFIX_RE, "");
+}
+
+/** Who is calling and whether they are confined to their session group. */
+export interface TabScope {
+  lane: string;
+  /** Session label = tab group title (agents only). */
+  label?: string;
+  /** Confined agents may only see/target tabs inside their session group. */
+  confined: boolean;
+}
+
+const SIDEPANEL_SCOPE: TabScope = { lane: "sidepanel", confined: false };
+
+/** The session has no group/tab yet. */
 export class NoAgentTabError extends Error {
   override name = "NoAgentTabError";
 }
 
+/** A confined session named a tab outside its group. */
+export class TabOutsideGroupError extends Error {
+  override name = "TabOutsideGroupError";
+}
+
 export class TabManager {
-  /** group title -> groupId for the default "Browsme" group and every session group. */
-  private groupIdByTitle = new Map<string, number>();
+  /** Legacy default "Browsme" group used for non-agent auto-grouping. */
+  private defaultGroupId: number | null = null;
+  /** session lane -> bound Chrome tab group id. */
+  private groupBySession = new Map<string, number>();
+  private labelBySession = new Map<string, string>();
+  private statusBySession = new Map<string, SessionStatus>();
   private agentCreatedTabIds = new Set<number>();
-  /**
-   * "Current tab" per caller lane (source + session, e.g. "native:Claude Code · 3fa2")
-   * so two agents, or an agent and the Side Panel, never silently retarget each
-   * other. The Side Panel lane never records one: it always passes an explicit tab.
-   */
+  /** "Current tab" per caller lane; the Side Panel lane never records one. */
   private agentCurrentTabByLane = new Map<string, number>();
+  private laneLocks = new Map<string, Promise<unknown>>();
+  private colorCursor = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
   setAgentCurrentTab(tabId: number, lane = "agent"): void {
@@ -48,24 +87,30 @@ export class TabManager {
     this.schedulePersist();
   }
 
-  /**
-   * MV3 service workers restart often; without this an agent would lose track
-   * of its own tab (and, with the own-tabs policy, fail its next implicit call).
-   */
+  /** Survive MV3 service-worker restarts: session groups, current tabs, agent tabs. */
   async restoreState(): Promise<void> {
     const area = chrome.storage?.session;
     if (!area?.get) return;
     try {
       const data = (await area.get(TAB_STATE_KEY))?.[TAB_STATE_KEY] as
-        | { lanes?: Array<[string, number]>; created?: number[]; groups?: Array<[string, number]> }
+        | {
+            lanes?: Array<[string, number]>;
+            created?: number[];
+            sessions?: Array<[string, number, string]>;
+            colorCursor?: number;
+          }
         | undefined;
       for (const [lane, id] of data?.lanes ?? []) {
         if (!this.agentCurrentTabByLane.has(lane)) this.agentCurrentTabByLane.set(lane, id);
       }
       for (const id of data?.created ?? []) this.agentCreatedTabIds.add(id);
-      for (const [title, id] of data?.groups ?? []) {
-        if (!this.groupIdByTitle.has(title)) this.groupIdByTitle.set(title, id);
+      for (const [lane, groupId, label] of data?.sessions ?? []) {
+        if (!this.groupBySession.has(lane)) {
+          this.groupBySession.set(lane, groupId);
+          this.labelBySession.set(lane, label);
+        }
       }
+      if (typeof data?.colorCursor === "number") this.colorCursor = data.colorCursor;
     } catch {
       // storage.session unavailable
     }
@@ -81,42 +126,62 @@ export class TabManager {
           [TAB_STATE_KEY]: {
             lanes: Array.from(this.agentCurrentTabByLane),
             created: Array.from(this.agentCreatedTabIds),
-            groups: Array.from(this.groupIdByTitle)
+            sessions: Array.from(this.groupBySession, ([lane, gid]) => [lane, gid, this.labelBySession.get(lane) ?? ""]),
+            colorCursor: this.colorCursor
           }
         })
         .catch(() => {});
     }, 0);
   }
 
-  /** A view of this manager whose tab-targeting calls are bound to one lane / session. */
-  forLane(lane: string, sessionLabel?: string): TabManager {
+  /** A view of this manager bound to one caller scope (lane / session / confinement). */
+  forLane(laneOrScope: string | TabScope, sessionLabel?: string): TabManager {
+    const scope: TabScope =
+      typeof laneOrScope === "string"
+        ? { lane: laneOrScope, label: sessionLabel, confined: false }
+        : laneOrScope;
     return new Proxy(this, {
       get: (target, prop, receiver) => {
-        if (prop === "resolveTabId") {
-          return (id: number | undefined, settings: BrowsmeSettings) =>
-            target.resolveTabId(id, settings, lane, sessionLabel);
+        switch (prop) {
+          case "scope":
+            return scope;
+          case "sessionLabel":
+            return scope.label;
+          case "resolveTabId":
+            return (id: number | undefined, settings: BrowsmeSettings) => target.resolveTabId(id, settings, scope);
+          case "createTab":
+            return (settings: BrowsmeSettings, options?: Parameters<TabManager["createTab"]>[1]) =>
+              target.createTab(settings, options, scope);
+          case "ensureTabInManagedGroup":
+            return (id: number, settings: BrowsmeSettings) =>
+              scope.label ? target.addTabToSessionGroup(id, settings, scope) : target.ensureTabInManagedGroup(id, settings);
+          case "activateTab":
+            return (id: number, options?: { focusWindow?: boolean }) => target.activateTab(id, options, scope.lane);
+          case "setAgentCurrentTab":
+            return (id: number) => target.setAgentCurrentTab(id, scope.lane);
+          case "getAgentCurrentTab":
+            return () => target.getAgentCurrentTab(scope.lane);
+          case "getContext":
+            return (settings: BrowsmeSettings, preferred?: number) => target.getContext(settings, preferred, scope);
+          case "getSessionGroupId":
+            return () => target.getSessionGroupId(scope);
+          case "ensureSessionTab":
+            return (settings: BrowsmeSettings) => target.ensureSessionTab(settings, scope);
+          case "isInSessionGroup":
+            return (tab: chrome.tabs.Tab) => target.isInSessionGroup(tab, scope);
+          case "describeOutsideGroup":
+            return (id: number, settings: BrowsmeSettings) => target.describeOutsideGroup(id, settings, scope);
+          default: {
+            const v = Reflect.get(target, prop, receiver) as unknown;
+            return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+          }
         }
-        if (prop === "setAgentCurrentTab") return (id: number) => target.setAgentCurrentTab(id, lane);
-        if (prop === "getAgentCurrentTab") return () => target.getAgentCurrentTab(lane);
-        if (prop === "createTab") {
-          return (settings: BrowsmeSettings, options?: Parameters<TabManager["createTab"]>[1]) =>
-            target.createTab(settings, options, lane, sessionLabel);
-        }
-        if (prop === "ensureTabInManagedGroup") {
-          return (id: number, settings: BrowsmeSettings) =>
-            target.ensureTabInManagedGroup(id, settings, sessionLabel);
-        }
-        if (prop === "activateTab") {
-          return (id: number, options?: { focusWindow?: boolean }) => target.activateTab(id, options, lane);
-        }
-        if (prop === "sessionLabel") return sessionLabel;
-        const v = Reflect.get(target, prop, receiver) as unknown;
-        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
       }
     });
   }
 
-  /** Session label bound by forLane() (undefined on the base manager). */
+  /** Scope bound by forLane() (Side Panel scope on the base manager). */
+  readonly scope: TabScope = SIDEPANEL_SCOPE;
   readonly sessionLabel?: string;
 
   async getTabInfo(tabId: number): Promise<TabInfo> {
@@ -164,16 +229,39 @@ export class TabManager {
     };
   }
 
-  async getContext(settings: BrowsmeSettings, preferredTabId?: number): Promise<{
+  /** Serialise work per session so parallel first calls never create duplicate groups/tabs. */
+  private runExclusive<T>(lane: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.laneLocks.get(lane) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.catch(() => {});
+    this.laneLocks.set(lane, tail);
+    void tail.then(() => {
+      if (this.laneLocks.get(lane) === tail) this.laneLocks.delete(lane);
+    });
+    return next;
+  }
+
+  async getContext(
+    settings: BrowsmeSettings,
+    preferredTabId?: number,
+    scope: TabScope = SIDEPANEL_SCOPE
+  ): Promise<{
     tabs: TabInfo[];
     windows: WindowInfo[];
     activeTabId?: number;
+    tabGroupId?: number;
   }> {
     const allTabs = await chrome.tabs.query({});
     const allWindows = await chrome.windows.getAll({ populate: true });
 
     let filtered = allTabs;
-    if (settings.accessScope === "tab_group") {
+    let tabGroupId: number | undefined;
+    if (scope.confined) {
+      // A confined agent only ever sees its own session group.
+      const gid = await this.getSessionGroupId(scope);
+      tabGroupId = gid ?? undefined;
+      filtered = gid === null ? [] : allTabs.filter((t) => t.groupId === gid).sort((a, b) => a.index - b.index);
+    } else if (settings.accessScope === "tab_group") {
       const managed = await this.managedGroupIds(settings);
       filtered = allTabs.filter((t) => t.groupId !== undefined && managed.has(t.groupId));
     }
@@ -192,43 +280,47 @@ export class TabManager {
 
     let activeTabId = preferredTabId;
     if (activeTabId === undefined || !tabs.some((t) => t.id === activeTabId)) {
+      const laneTab = scope.confined ? this.agentCurrentTabByLane.get(scope.lane) : undefined;
       const focusedActive = tabs.find((t) => t.active);
-      activeTabId = focusedActive?.id ?? tabs[0]?.id;
+      activeTabId = tabs.some((t) => t.id === laneTab) ? laneTab : (focusedActive?.id ?? tabs[0]?.id);
     }
 
-    return { tabs, windows, activeTabId };
+    return { tabs, windows, activeTabId, ...(tabGroupId !== undefined ? { tabGroupId } : {}) };
   }
 
-  /** Group title for a session: the session label itself, or the default group title. */
+  /** Group title for a session (its label) or the default group title. */
   groupTitleFor(settings: BrowsmeSettings, sessionLabel?: string): string {
     return sessionLabel?.trim() || settings.defaultGroupTitle;
   }
 
-  private groupColorFor(settings: BrowsmeSettings, sessionLabel?: string): chrome.tabGroups.ColorEnum {
-    if (!sessionLabel) return settings.defaultGroupColor as chrome.tabGroups.ColorEnum;
-    let h = 0;
-    for (const ch of sessionLabel) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    return GROUP_COLORS[h % GROUP_COLORS.length]!;
-  }
+  // ---------- session groups ----------
 
-  private async findGroupByTitle(title: string): Promise<number | null> {
-    const cached = this.groupIdByTitle.get(title);
-    if (cached !== undefined) {
+  /**
+   * The Chrome group bound to this session, validated. After a browser or
+   * extension restart the binding is re-established by adopting an unbound
+   * group whose title (without status prefix) equals the session label.
+   */
+  async getSessionGroupId(scope: TabScope = this.scope): Promise<number | null> {
+    if (!scope.label) return null;
+    const bound = this.groupBySession.get(scope.lane);
+    if (bound !== undefined) {
       try {
-        const g = await chrome.tabGroups.get(cached);
-        if (!g?.title || g.title === title) return cached;
+        await chrome.tabGroups.get(bound);
+        return bound;
       } catch {
-        // group was closed
+        this.groupBySession.delete(scope.lane);
+        this.schedulePersist();
       }
-      this.groupIdByTitle.delete(title);
-      this.schedulePersist();
     }
     try {
-      const groups = await chrome.tabGroups.query({ title });
-      if (groups[0]) {
-        this.groupIdByTitle.set(title, groups[0].id);
-        this.schedulePersist();
-        return groups[0].id;
+      const boundIds = new Set(this.groupBySession.values());
+      const groups = await chrome.tabGroups.query({});
+      const match = (groups ?? []).find(
+        (g) => !boundIds.has(g.id) && g.title !== undefined && withoutStatusPrefix(g.title) === scope.label
+      );
+      if (match) {
+        this.bindSession(scope, match.id);
+        return match.id;
       }
     } catch {
       // Ignore
@@ -236,50 +328,186 @@ export class TabManager {
     return null;
   }
 
-  async findManagedGroupId(settings: BrowsmeSettings, sessionLabel?: string): Promise<number | null> {
-    return this.findGroupByTitle(this.groupTitleFor(settings, sessionLabel));
+  private bindSession(scope: TabScope, groupId: number): void {
+    this.groupBySession.set(scope.lane, groupId);
+    if (scope.label) this.labelBySession.set(scope.lane, scope.label);
+    this.schedulePersist();
+  }
+
+  async isInSessionGroup(tab: chrome.tabs.Tab, scope: TabScope = this.scope): Promise<boolean> {
+    if (tab.groupId === undefined || tab.groupId < 0) return false;
+    return (await this.getSessionGroupId(scope)) === tab.groupId;
+  }
+
+  private async groupWindowId(groupId: number): Promise<number | undefined> {
+    try {
+      const g = (await chrome.tabGroups.get(groupId)) as chrome.tabGroups.TabGroup & { windowId?: number };
+      return g?.windowId;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async createSessionGroupWithTab(tabId: number, settings: BrowsmeSettings, scope: TabScope): Promise<number> {
+    const groupId = await chrome.tabs.group({ tabIds: [tabId] });
+    const color = SESSION_GROUP_COLORS[this.colorCursor % SESSION_GROUP_COLORS.length]!;
+    this.colorCursor++;
+    const status = this.statusBySession.get(scope.lane) ?? "none";
+    await chrome.tabGroups.update(groupId, {
+      title: `${STATUS_ICON[status] ? `${STATUS_ICON[status]} ` : ""}${this.groupTitleFor(settings, scope.label)}`,
+      color,
+      collapsed: false
+    });
+    this.bindSession(scope, groupId);
+    return groupId;
+  }
+
+  /** Put a tab into the session's group (creating the group around it if needed). */
+  async addTabToSessionGroup(tabId: number, settings: BrowsmeSettings, scope: TabScope): Promise<number> {
+    const gid = await this.getSessionGroupId(scope);
+    if (gid !== null) {
+      try {
+        await chrome.tabs.group({ tabIds: [tabId], groupId: gid });
+        return gid;
+      } catch {
+        // e.g. popup-type window: fall through and leave it ungrouped
+        return gid;
+      }
+    }
+    return this.createSessionGroupWithTab(tabId, settings, scope);
+  }
+
+  /**
+   * The session's working tab: its current tab if still in the group, else the
+   * group's first tab, else (createIfMissing) a new background tab in a new
+   * group. Serialised per session.
+   */
+  async ensureSessionTab(
+    settings: BrowsmeSettings,
+    scope: TabScope = this.scope,
+    createIfMissing = true
+  ): Promise<{ tab: chrome.tabs.Tab; created: boolean } | null> {
+    return this.runExclusive(scope.lane, async () => {
+      const gid = await this.getSessionGroupId(scope);
+      if (gid !== null) {
+        const members = (await chrome.tabs.query({ groupId: gid })).filter((t) => t.groupId === gid);
+        const currentId = this.agentCurrentTabByLane.get(scope.lane);
+        const current = members.find((t) => t.id === currentId) ?? members.sort((a, b) => a.index - b.index)[0];
+        if (current?.id !== undefined) {
+          this.setAgentCurrentTab(current.id, scope.lane);
+          return { tab: current, created: false };
+        }
+      }
+      if (!createIfMissing) return null;
+
+      let windowId = gid !== null ? await this.groupWindowId(gid) : undefined;
+      if (windowId === undefined) {
+        try {
+          const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+          windowId = win?.id;
+        } catch {
+          windowId = undefined;
+        }
+      }
+      if (windowId === undefined) {
+        try {
+          const normal = (await chrome.windows.getAll({ windowTypes: ["normal"] })) ?? [];
+          windowId = normal.find((w) => w.id !== undefined)?.id;
+        } catch {
+          windowId = undefined;
+        }
+      }
+      let tab: chrome.tabs.Tab | undefined;
+      if (windowId === undefined) {
+        const win = await chrome.windows.create({ url: "about:blank", focused: false, type: "normal" });
+        tab = win?.tabs?.[0];
+      } else {
+        tab = await chrome.tabs.create({ windowId, url: "about:blank", active: false });
+      }
+      if (!tab?.id) throw new Error("Failed to create a tab for this session.");
+      if (gid !== null) await chrome.tabs.group({ tabIds: [tab.id], groupId: gid }).catch(() => {});
+      else await this.createSessionGroupWithTab(tab.id, settings, scope);
+      this.markAgentCreated(tab.id);
+      this.setAgentCurrentTab(tab.id, scope.lane);
+      return { tab: await chrome.tabs.get(tab.id), created: true };
+    });
+  }
+
+  /** Reflect session state in its group title: ⌛ running, 🔔 needs the user, ✅ done. */
+  async setSessionStatus(scope: TabScope, status: SessionStatus, settings: BrowsmeSettings): Promise<void> {
+    if (!scope.label) return;
+    if (this.statusBySession.get(scope.lane) === status) return;
+    this.statusBySession.set(scope.lane, status);
+    const gid = await this.getSessionGroupId(scope);
+    if (gid === null) return;
+    const icon = STATUS_ICON[status];
+    try {
+      await chrome.tabGroups.update(gid, {
+        title: `${icon ? `${icon} ` : ""}${this.groupTitleFor(settings, scope.label)}`
+      });
+    } catch {
+      // group closed meanwhile
+    }
+  }
+
+  getSessionGroupIds(): number[] {
+    return Array.from(this.groupBySession.values());
+  }
+
+  // ---------- legacy default group (non-agent auto-grouping) ----------
+
+  async findManagedGroupId(settings: BrowsmeSettings): Promise<number | null> {
+    if (this.defaultGroupId !== null) {
+      try {
+        const g = await chrome.tabGroups.get(this.defaultGroupId);
+        if (!g?.title || withoutStatusPrefix(g.title) === settings.defaultGroupTitle) return this.defaultGroupId;
+      } catch {
+        // closed
+      }
+      this.defaultGroupId = null;
+    }
+    try {
+      const groups = await chrome.tabGroups.query({ title: settings.defaultGroupTitle });
+      const boundIds = new Set(this.groupBySession.values());
+      const g = (groups ?? []).find((x) => !boundIds.has(x.id));
+      if (g) {
+        this.defaultGroupId = g.id;
+        return g.id;
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
   }
 
   /** The default Browsme group plus every live session group. */
   async managedGroupIds(settings: BrowsmeSettings): Promise<Set<number>> {
     const out = new Set<number>();
-    const titles = new Set([settings.defaultGroupTitle, ...this.groupIdByTitle.keys()]);
-    for (const title of titles) {
-      const id = await this.findGroupByTitle(title);
-      if (id !== null) out.add(id);
+    const d = await this.findManagedGroupId(settings);
+    if (d !== null) out.add(d);
+    for (const [lane, gid] of Array.from(this.groupBySession)) {
+      try {
+        await chrome.tabGroups.get(gid);
+        out.add(gid);
+      } catch {
+        this.groupBySession.delete(lane);
+      }
     }
     return out;
   }
 
-  /** A tab the agents may treat as their own: created by an agent or inside a Browsme group. */
-  async isAgentOwnedTab(tab: chrome.tabs.Tab, settings: BrowsmeSettings): Promise<boolean> {
-    if (tab.id !== undefined && this.agentCreatedTabIds.has(tab.id)) return true;
-    if (tab.groupId === undefined || tab.groupId < 0) return false;
-    return (await this.managedGroupIds(settings)).has(tab.groupId);
-  }
-
-  async ensureTabInManagedGroup(
-    tabId: number,
-    settings: BrowsmeSettings,
-    sessionLabel?: string
-  ): Promise<number> {
-    const title = this.groupTitleFor(settings, sessionLabel);
-    let groupId = await this.findGroupByTitle(title);
+  async ensureTabInManagedGroup(tabId: number, settings: BrowsmeSettings): Promise<number> {
+    let groupId = await this.findManagedGroupId(settings);
     if (groupId !== null) {
-      try {
-        await chrome.tabs.group({ tabIds: [tabId], groupId });
-        return groupId;
-      } catch {
-        // Group lives in another window type; fall through and create one here
-      }
+      await chrome.tabs.group({ tabIds: [tabId], groupId });
+      return groupId;
     }
     groupId = await chrome.tabs.group({ tabIds: [tabId] });
     await chrome.tabGroups.update(groupId, {
-      title,
-      color: this.groupColorFor(settings, sessionLabel)
+      title: settings.defaultGroupTitle,
+      color: settings.defaultGroupColor as chrome.tabGroups.ColorEnum
     });
-    this.groupIdByTitle.set(title, groupId);
-    this.schedulePersist();
+    this.defaultGroupId = groupId;
     return groupId;
   }
 
@@ -291,47 +519,63 @@ export class TabManager {
     }
   }
 
+  describeOutsideGroup(tabId: number, settings: BrowsmeSettings, scope: TabScope = this.scope): string {
+    const group = this.groupTitleFor(settings, scope.label);
+    return (
+      `Tab ${tabId} is not in this session's tab group ('${group}'). Tools can only target tabs inside the group. ` +
+      `Call tabs_context to list valid tabs (createIfEmpty: true creates the group), or tabs_create / navigate to open a tab. ` +
+      `If the user wants you to use one of their tabs, ask them to drag it into the '${group}' tab group.`
+    );
+  }
+
   async resolveTabId(
     requestedTabId: number | undefined,
     settings: BrowsmeSettings,
-    lane = "agent",
-    sessionLabel?: string
+    scope: TabScope = SIDEPANEL_SCOPE
   ): Promise<chrome.tabs.Tab> {
-    const ownTabsOnly = lane !== "sidepanel" && (settings.agentTabPolicy ?? "own_tabs") === "own_tabs";
+    if (scope.confined) {
+      if (requestedTabId !== undefined) {
+        let tab: chrome.tabs.Tab | undefined;
+        try {
+          tab = await chrome.tabs.get(requestedTabId);
+        } catch {
+          tab = undefined;
+        }
+        if (!tab?.id || !(await this.isInSessionGroup(tab, scope))) {
+          throw new TabOutsideGroupError(this.describeOutsideGroup(requestedTabId, settings, scope));
+        }
+        this.setAgentCurrentTab(tab.id, scope.lane);
+        return tab;
+      }
+      const existing = await this.ensureSessionTab(settings, scope, false);
+      if (existing) return existing.tab;
+      throw new NoAgentTabError(
+        `This session ('${this.groupTitleFor(settings, scope.label)}') has no tab group yet. ` +
+          `Call tabs_context with createIfEmpty: true, or navigate {url} / tabs_create {url} to open your first tab.`
+      );
+    }
 
+    // ---- unconfined callers: Side Panel, shortcuts, schedules, legacy policy ----
     if (requestedTabId !== undefined) {
       const tab = await chrome.tabs.get(requestedTabId);
       if (!tab?.id) throw new Error(`Tab ${requestedTabId} not found.`);
       await this.assertInScope(tab, settings);
-      // An explicit tabId is honoured, but a user's own tab is never "adopted"
-      // as the agent's current tab, so later implicit calls cannot drift onto it.
-      if (!ownTabsOnly || (await this.isAgentOwnedTab(tab, settings))) {
-        this.setAgentCurrentTab(tab.id, lane);
-      }
+      this.setAgentCurrentTab(tab.id, scope.lane);
       return tab;
     }
 
-    const laneTabId = lane === "sidepanel" ? undefined : this.agentCurrentTabByLane.get(lane);
+    const laneTabId = scope.lane === "sidepanel" ? undefined : this.agentCurrentTabByLane.get(scope.lane);
     if (laneTabId !== undefined) {
       try {
-        const agentTab = await chrome.tabs.get(laneTabId);
-        if (agentTab?.id) {
-          await this.assertInScope(agentTab, settings);
-          return agentTab;
+        const laneTab = await chrome.tabs.get(laneTabId);
+        if (laneTab?.id) {
+          await this.assertInScope(laneTab, settings);
+          return laneTab;
         }
       } catch {
-        this.agentCurrentTabByLane.delete(lane);
+        this.agentCurrentTabByLane.delete(scope.lane);
         this.schedulePersist();
       }
-    }
-
-    if (ownTabsOnly) {
-      const group = this.groupTitleFor(settings, sessionLabel);
-      throw new NoAgentTabError(
-        `This agent session has no tab of its own yet, and Browsme does not act on the user's tabs implicitly. ` +
-          `Call navigate {url} or tabs_create {url} (opens in the '${group}' tab group), ` +
-          `or pass an explicit tabId from tabs_context.`
-      );
     }
 
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -357,47 +601,45 @@ export class TabManager {
   async createTab(
     settings: BrowsmeSettings,
     options: { url?: string; active?: boolean; windowId?: number; group?: boolean } = {},
-    lane = "agent",
-    sessionLabel?: string
+    scope: TabScope = SIDEPANEL_SCOPE
   ): Promise<TabInfo> {
-    const createProps: chrome.tabs.CreateProperties = {
-      active: options.active ?? false
-    };
+    const createProps: chrome.tabs.CreateProperties = { active: options.active ?? false };
     if (options.url) createProps.url = options.url;
 
-    // Agent sessions always get their own named group; the global auto-group
-    // setting applies to unnamed callers.
+    // Agent sessions: always inside the session's own group.
+    if (scope.label) {
+      return this.runExclusive(scope.lane, async () => {
+        const gid = await this.getSessionGroupId(scope);
+        const windowId = options.windowId ?? (gid !== null ? await this.groupWindowId(gid) : undefined);
+        if (windowId !== undefined) createProps.windowId = windowId;
+        const tab = await chrome.tabs.create(createProps);
+        if (!tab.id) throw new Error("Failed to create browser tab.");
+        if (gid !== null) {
+          await chrome.tabs.group({ tabIds: [tab.id], groupId: gid }).catch(() => {});
+        } else {
+          await this.createSessionGroupWithTab(tab.id, settings, scope);
+        }
+        this.setAgentCurrentTab(tab.id, scope.lane);
+        return this.mapTab(await chrome.tabs.get(tab.id));
+      });
+    }
+
     const shouldGroup =
       options.group === true ||
-      (options.group !== false &&
-        (Boolean(sessionLabel) || settings.autoGroupNewTabs || settings.accessScope === "tab_group"));
+      (options.group !== false && (settings.autoGroupNewTabs || settings.accessScope === "tab_group"));
 
     let targetWindowId = options.windowId;
     if (targetWindowId === undefined && shouldGroup) {
-      const groupId = await this.findManagedGroupId(settings, sessionLabel);
-      if (groupId !== null) {
-        try {
-          const group = (await chrome.tabGroups.get(groupId)) as chrome.tabGroups.TabGroup & {
-            windowId?: number;
-          };
-          if (group?.windowId !== undefined) {
-            targetWindowId = group.windowId;
-          }
-        } catch {
-          // Ignore
-        }
-      }
+      const groupId = await this.findManagedGroupId(settings);
+      if (groupId !== null) targetWindowId = await this.groupWindowId(groupId);
     }
     if (targetWindowId !== undefined) createProps.windowId = targetWindowId;
 
     const tab = await chrome.tabs.create(createProps);
     if (!tab.id) throw new Error("Failed to create browser tab.");
-
-    if (shouldGroup) {
-      await this.ensureTabInManagedGroup(tab.id, settings, sessionLabel);
-    }
+    if (shouldGroup) await this.ensureTabInManagedGroup(tab.id, settings);
     const fresh = await chrome.tabs.get(tab.id);
-    this.setAgentCurrentTab(fresh.id ?? tab.id, lane);
+    this.setAgentCurrentTab(fresh.id ?? tab.id, scope.lane);
     return this.mapTab(fresh);
   }
 

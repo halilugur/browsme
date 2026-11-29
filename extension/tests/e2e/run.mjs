@@ -213,14 +213,26 @@ async function main() {
     await tool("computer", { tabId, action: "hover", selector: "#go" });
     const hasIndicator = await js(tabId, "!!document.getElementById('browsme-indicator-host')");
     check("page overlay is injected while the agent works", hasIndicator);
-    const preTabs = await tool("tabs_context", {});
-    const pre = preTabs.data.tabs.find((t) => t.url.includes("pre=1"));
+    // The tab opened before install is a *user* tab: confined agents can't see or
+    // touch it until the user drags it into the agent's group.
+    const allTabs = await evalExt("chrome.tabs.query({})");
+    const pre = allTabs.find((t) => (t.url || t.pendingUrl || "").includes("pre=1"));
+    const agentCtx = await tool("tabs_context", {});
+    check(
+      "agent tabs_context lists only its own session group",
+      agentCtx.success && agentCtx.data.tabs.every((t) => t.groupId === created.data.groupId) && !agentCtx.data.tabs.some((t) => t.id === pre?.id),
+      agentCtx.output?.slice(0, 300)
+    );
     if (pre) {
+      const refused = await tool("computer", { tabId: pre.id, action: "hover", coordinate: [50, 50] });
+      check("agent cannot target a user tab outside its group", !refused.success && refused.errorCode === "tab_not_found" && /drag it into/.test(refused.error), JSON.stringify(refused));
+      // Simulate the user dragging the tab into the agent's group.
+      await evalExt(`chrome.tabs.group({ tabIds: [${pre.id}], groupId: ${created.data.groupId} })`);
       await tool("computer", { tabId: pre.id, action: "hover", coordinate: [50, 50] });
       const injected = await js(pre.id, "!!document.getElementById('browsme-indicator-host')");
-      check("overlay injected on demand into a tab opened before install", injected);
+      check("user-shared tab (dragged into the group) is usable; overlay injected on demand", injected);
     } else {
-      check("overlay injected on demand into a tab opened before install", false, "pre-install tab not found");
+      check("user-shared tab (dragged into the group) is usable; overlay injected on demand", false, "pre-install tab not found");
     }
     void preTab;
 
@@ -318,22 +330,37 @@ async function main() {
     const groupTitle = sTabId
       ? await evalExt(`chrome.tabs.get(${sTabId}).then((t) => t.groupId >= 0 ? chrome.tabGroups.get(t.groupId).then((g) => g.title) : "")`)
       : "";
-    check("navigate opens the session's tab in a group named after the session", sNav.success && sNav.data?.createdTab && groupTitle === sess, `${JSON.stringify(sNav.data)} group=${groupTitle}`);
+    check(
+      "navigate opens the session's tab in a group named after the session",
+      sNav.success && sNav.data?.createdTab && groupTitle.replace(/^(?:⌛|🔔|✅)\s*/u, "") === sess,
+      `${JSON.stringify(sNav.data)} group=${groupTitle}`
+    );
     const sText = await tool("get_page_text", {}, sess);
     check("later implicit calls stay on the session's own tab", sText.success && sText.data?.tabId === sTabId, JSON.stringify(sText.data));
+    const countBefore = (await evalExt("chrome.tabs.query({})")).length;
+    await tool("navigate", { url: `${mainSrv.origin}/?session=2` }, sess);
+    await tool("navigate", { url: `${mainSrv.origin}/?session=3` }, sess);
+    const countAfter = (await evalExt("chrome.tabs.query({})")).length;
+    check("repeated navigate reuses the session tab (no duplicate tabs)", countAfter === countBefore, `${countBefore}->${countAfter}`);
     const sCtx = await tool("tabs_context", {}, sess);
-    check("tabs_context marks the session's tab", sCtx.output?.includes(`[${sTabId}] (YOUR TAB`), sCtx.output?.slice(0, 300));
-
+    check(
+      "session tabs_context lists only its own tab",
+      sCtx.output?.includes(`[${sTabId}] (current)`) && sCtx.data?.tabCount === 1,
+      sCtx.output?.slice(0, 300)
+    );
     if (pre) {
       const preUrlBefore = (await evalExt(`chrome.tabs.get(${pre.id})`)).url;
-      const redirected = await tool("navigate", { tabId: pre.id, url: `${mainSrv.origin}/?redirected=1` }, sess);
+      const other = await tool("navigate", { tabId: pre.id, url: `${mainSrv.origin}/?hijack=1` }, sess);
       const preUrlAfter = (await evalExt(`chrome.tabs.get(${pre.id})`)).url;
       check(
-        "navigate aimed at a user's tab opens in the agent's own group instead",
-        redirected.success && redirected.data?.redirectedFromTabId === pre.id && preUrlAfter === preUrlBefore,
-        `${JSON.stringify(redirected.data)} before=${preUrlBefore} after=${preUrlAfter}`
+        "another session cannot navigate a tab outside its own group",
+        !other.success && other.errorCode === "tab_not_found" && preUrlAfter === preUrlBefore,
+        `${JSON.stringify(other)} before=${preUrlBefore} after=${preUrlAfter}`
       );
     }
+    await new Promise((r) => setTimeout(r, 300));
+    const doneTitle = await evalExt(`chrome.tabs.get(${sTabId}).then((t) => chrome.tabGroups.get(t.groupId)).then((g) => g.title)`);
+    check("idle session group title shows ✅", doneTitle === `✅ ${sess}`, doneTitle);
 
     // --- table ---
     const table = await tool("extract_table", { tabId, selector: "#t" });

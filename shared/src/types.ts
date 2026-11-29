@@ -45,7 +45,7 @@ export interface IndicatorSettings {
   autoCloseAgentTabsSec: number;
 }
 
-export const SETTINGS_VERSION = 2;
+export const SETTINGS_VERSION = 3;
 
 export interface BrowsmeSettings {
   /** Schema version for migrations of stored settings. */
@@ -111,7 +111,7 @@ export const DEFAULT_SETTINGS: BrowsmeSettings = {
     playNotificationSound: false,
     autoHideAfterIdleMs: 30_000,
     autoDetachDebuggerSec: 60,
-    autoCloseAgentTabsSec: 30
+    autoCloseAgentTabsSec: 0
   }
 };
 

@@ -13,7 +13,12 @@ import type { IndicatorManager } from "../indicators.js";
 import type { OffscreenManager } from "../offscreen.js";
 import type { PermissionManager, PermissionPreviewData } from "../permissions.js";
 import type { ShortcutManager } from "../shortcuts.js";
-import { NoAgentTabError, type TabManager } from "../tabs.js";
+import { NoAgentTabError, TabOutsideGroupError, type TabManager, type TabScope } from "../tabs.js";
+
+/** Bridge sources = external agents; they run as tab-group-bound sessions. */
+const AGENT_SOURCES = new Set<ToolExecutionSource>(["native", "websocket"]);
+/** Session name for agents that did not send one (curl / scripts). */
+export const DEFAULT_AGENT_SESSION = "Browsme Agent";
 import type { WorkflowRecorderManager } from "../workflowRecorder.js";
 import { handleBrowserBatch } from "./batch.js";
 import { describeToolAction } from "./labels.js";
@@ -416,10 +421,6 @@ export class ToolRegistry {
     meta: ToolCallMeta = {}
   ): Promise<ToolResult> {
     const start = Date.now();
-    const session = source === "sidepanel" ? undefined : meta.session;
-    // Lane = who is calling: each agent session keeps its own current tab.
-    const lane = session ? `${source}:${session}` : source;
-    const laneTabs = this.deps.tabs.forLane(lane, session);
     const def = getToolDefinition(toolName);
     if (!def) {
       return {
@@ -461,6 +462,49 @@ export class ToolRegistry {
     }
 
     const settings = await this.deps.permissions.load();
+
+    // External agents (bridge: MCP / CLI / HTTP / WebSocket) are sessions bound to
+    // their own tab group. Unnamed callers share one default agent session.
+    // Side Panel, shortcuts and schedules are the user's own actions.
+    const agentSource = AGENT_SOURCES.has(source);
+    const session = agentSource ? (meta.session ?? DEFAULT_AGENT_SESSION) : undefined;
+    const confined = agentSource && (settings.agentTabPolicy ?? "own_tabs") === "own_tabs";
+    const scope: TabScope = { lane: session ? `${source}:${session}` : source, label: session, confined };
+    const laneTabs = this.deps.tabs.forLane(scope);
+
+    // Confinement (single choke point, like Claude in Chrome's getTabForMcp): a
+    // confined session may only name tabs inside its own group.
+    if (confined && toolName !== "tabs_context") {
+      const ids = [
+        ...(typeof rawArgs.tabId === "number" ? [rawArgs.tabId] : []),
+        ...(Array.isArray(rawArgs.tabIds) ? rawArgs.tabIds.filter((x): x is number => typeof x === "number") : [])
+      ];
+      for (const id of ids) {
+        const tab = await chrome.tabs.get(id).catch(() => undefined);
+        if (!tab || !(await laneTabs.isInSessionGroup(tab))) {
+          const refusal: ToolResult = {
+            success: false,
+            errorCode: "tab_not_found",
+            error: laneTabs.describeOutsideGroup(id, settings)
+          };
+          this.pushLog({
+            id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            tool: toolName,
+            source,
+            session,
+            tabId: id,
+            argsSummary: summarizeArgs(rawArgs),
+            success: false,
+            error: refusal.error,
+            errorCode: refusal.errorCode,
+            durationMs: Date.now() - start,
+            timestamp: Date.now()
+          });
+          return refusal;
+        }
+      }
+    }
+
     let targetTabId: number | undefined;
     let targetUrl: string | undefined =
       typeof rawArgs.url === "string" && rawArgs.url.startsWith("http")
@@ -491,7 +535,11 @@ export class ToolRegistry {
       targetUrl,
       rawArgs,
       source,
-      () => this.capturePermissionPreview(targetTabId, rawArgs)
+      () => {
+        // A prompt is about to be shown: flag the session group with 🔔.
+        if (session) void this.deps.tabs.setSessionStatus(scope, "attention", settings);
+        return this.capturePermissionPreview(targetTabId, rawArgs);
+      }
     );
     if (!perm.allowed) {
       const failed: ToolResult = {
@@ -532,6 +580,7 @@ export class ToolRegistry {
     this.lastActivityAt = Date.now();
     this.updateActionBadge();
     this.onStateChange?.();
+    if (session) void this.deps.tabs.setSessionStatus(scope, "running", settings);
 
     const showVisuals =
       targetTabId !== undefined && source !== "sidepanel" && !NON_PAGE_TOOLS.has(toolName);
@@ -597,13 +646,16 @@ export class ToolRegistry {
             : String(err),
         errorCode: isAborted
           ? "aborted"
-          : err instanceof NoAgentTabError
+          : err instanceof NoAgentTabError || err instanceof TabOutsideGroupError
             ? "tab_not_found"
             : "tool_execution_failed"
       };
     } finally {
       this.activeControllers.delete(controller);
       this.activity.delete(controller);
+      if (session && !Array.from(this.activity.values()).some((a) => a.session === session)) {
+        void this.deps.tabs.setSessionStatus(scope, "done", settings);
+      }
       this.lastActivityAt = Date.now();
       this.updateActionBadge();
       if (this.activeControllers.size === 0) {
@@ -611,7 +663,7 @@ export class ToolRegistry {
           this.scheduleIdleHide(settings.indicators.autoHideAfterIdleMs ?? 30_000);
         }
         if (this.deps.tabs.hasAgentCreatedTabs()) {
-          const closeSec = settings.indicators.autoCloseAgentTabsSec ?? 30;
+          const closeSec = settings.indicators.autoCloseAgentTabsSec ?? 0;
           if (closeSec > 0) {
             this.scheduleIdleClose(closeSec * 1000);
           }
