@@ -3,10 +3,16 @@ export {};
 declare global {
   interface Window {
     __browsmeIndicatorHost?: HTMLDivElement;
+    __browsmeIndicatorLoaded?: boolean;
   }
 }
 
 (() => {
+  // The background injects this script on demand into tabs that were open before
+  // the extension loaded; never initialise twice in the same isolated world.
+  if (window.__browsmeIndicatorLoaded) return;
+  window.__browsmeIndicatorLoaded = true;
+
   const SVG_NS = "http://www.w3.org/2000/svg";
   const ACCENT_RGB = "0, 240, 255";
   const PILL_RGB = "9, 12, 16";
@@ -36,64 +42,6 @@ declare global {
   let labelTimer: ReturnType<typeof setTimeout> | null = null;
   let safetyUnhideTimer: ReturnType<typeof setTimeout> | null = null;
   let staticHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
-
-  // Silent AudioContext prevents Chrome from aggressively throttling background tabs
-  let silentAudioCtx: AudioContext | null = null;
-  let silentAudioGestureBound = false;
-
-  function hasUserActivation(): boolean {
-    const nav = navigator as Navigator & {
-      userActivation?: { hasBeenActive?: boolean };
-    };
-    return Boolean(nav.userActivation?.hasBeenActive);
-  }
-
-  function startSilentAudio(): void {
-    try {
-      if (!hasUserActivation()) {
-        if (!silentAudioGestureBound) {
-          silentAudioGestureBound = true;
-          const onGesture = () => {
-            silentAudioGestureBound = false;
-            document.removeEventListener("pointerdown", onGesture, { capture: true });
-            document.removeEventListener("keydown", onGesture, { capture: true });
-            if (active) startSilentAudio();
-          };
-          document.addEventListener("pointerdown", onGesture, { capture: true });
-          document.addEventListener("keydown", onGesture, { capture: true });
-        }
-        return;
-      }
-
-      if (!silentAudioCtx) {
-        const Ctor =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        silentAudioCtx = new Ctor();
-        const gain = silentAudioCtx.createGain();
-        gain.gain.value = 0;
-        gain.connect(silentAudioCtx.destination);
-        const src = silentAudioCtx.createConstantSource();
-        src.connect(gain);
-        src.start();
-      }
-      if (silentAudioCtx.state === "suspended") {
-        silentAudioCtx.resume().catch(() => {});
-      }
-    } catch {
-      // AudioContext unavailable
-    }
-  }
-
-  function suspendSilentAudio(): void {
-    try {
-      if (silentAudioCtx && silentAudioCtx.state === "running") {
-        silentAudioCtx.suspend().catch(() => {});
-      }
-    } catch {
-      // Ignore
-    }
-  }
 
   // Tab favicon swap with full restoration
   const faviconState: {
@@ -569,7 +517,6 @@ declare global {
     }
     active = true;
     hiddenForCapture = false;
-    startSilentAudio();
     buildElements();
     if (pillEl && opts?.bannerText) {
       const words = pillEl.querySelector("#browsme-pill-words") as HTMLSpanElement | null;
@@ -582,7 +529,6 @@ declare global {
     active = false;
     hiddenForCapture = false;
     cursorMoved = false;
-    suspendSilentAudio();
     setWantedFavicon(null);
     if (labelTimer) {
       clearTimeout(labelTimer);

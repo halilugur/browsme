@@ -139,10 +139,14 @@ const INTERACTIVE_ROLES = new Set([
 
 function normalizeText(value: string): string {
   return value
+    .replace(/\u0130/g, "i")
     .toLowerCase()
+    .replace(/\u0131/g, "i")
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9\s_-]+/g, " ")
+    // Keep letters/digits of every script; the old [^a-z0-9] filter erased
+    // Cyrillic, Greek, Arabic, CJK and Turkish 'ı', so find() matched nothing.
+    .replace(/[^\p{L}\p{N}\s_-]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }

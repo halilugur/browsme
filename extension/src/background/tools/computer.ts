@@ -6,6 +6,9 @@ import {
 } from "../foregroundGuard.js";
 import type { ToolContext } from "./context.js";
 
+const FILE_CHOOSER_HINT =
+  "A native file picker was opened by the page and suppressed (it would steal window focus). Use file_upload with the file input's ref/selector to attach files.";
+
 async function resolveTargetCoordinate(
   tabId: number,
   args: Record<string, unknown>,
@@ -216,8 +219,29 @@ export async function handleComputer(
     action === "hover"
   ) {
     const [x, y] = await resolveTargetCoordinate(tabId, args, ctx);
+    const frameId = typeof args.frameId === "number" ? args.frameId : 0;
     const modifiers = typeof args.modifiers === "string" ? args.modifiers : undefined;
     const isMoveOnly = action === "hover" || action === "mouse_move";
+
+    if (
+      frameId === 0 &&
+      (action === "left_click" || action === "double_click" || action === "triple_click")
+    ) {
+      const selCheck = await ctx.cdp
+        .evaluate(
+          tabId,
+          `(() => { const el = document.elementFromPoint(${Math.round(x)}, ${Math.round(y)}); const s = el && el.closest('select'); return s ? 'select' : ''; })()`
+        )
+        .catch(() => ({ value: "" }));
+      if (selCheck.value === "select") {
+        return {
+          success: false,
+          errorCode: "invalid_arguments",
+          error:
+            "Clicking a native <select> opens an OS popup that steals window focus. Use form_input with the select's ref and the option value/text instead."
+        };
+      }
+    }
 
     await ctx.indicators.moveCursor(tabId, x, y, {
       pressed: !isMoveOnly,
@@ -232,14 +256,26 @@ export async function handleComputer(
     const intercept = shouldInterceptPopups ? await startClickInterception(tabId) : null;
     let openedTabs: Awaited<ReturnType<typeof finishClickInterception>> = [];
 
+    let fileChooserBlocked = false;
     try {
       if (isMoveOnly) {
         await ctx.cdp.move(tabId, x, y);
       } else if (action === "left_mouse_down") {
         await ctx.cdp.mouseDown(tabId, x, y, { button: "left", modifiers });
       } else if (action === "left_mouse_up") {
-        await ctx.cdp.mouseUp(tabId, x, y, { button: "left", modifiers });
+        const guarded = await ctx.cdp.withFileChooserGuard(tabId, () =>
+          ctx.cdp.mouseUp(tabId, x, y, { button: "left", modifiers })
+        );
+        fileChooserBlocked = Boolean(guarded.fileChooser);
       } else {
+        if (action === "right_click") {
+          await ctx.cdp
+            .evaluate(
+              tabId,
+              "(() => { const h = (e) => e.preventDefault(); window.addEventListener('contextmenu', h, { once: true }); setTimeout(() => window.removeEventListener('contextmenu', h), 1500); return true; })()"
+            )
+            .catch(() => {});
+        }
         const button =
           action === "right_click"
             ? "right"
@@ -248,7 +284,10 @@ export async function handleComputer(
               : "left";
         const clickCount =
           action === "double_click" ? 2 : action === "triple_click" ? 3 : 1;
-        await ctx.cdp.click(tabId, x, y, { button, clickCount, modifiers });
+        const guarded = await ctx.cdp.withFileChooserGuard(tabId, () =>
+          ctx.cdp.click(tabId, x, y, { button, clickCount, modifiers })
+        );
+        fileChooserBlocked = Boolean(guarded.fileChooser);
       }
       if (intercept) {
         openedTabs = await finishClickInterception(intercept, settings, ctx.tabs);
@@ -275,15 +314,17 @@ export async function handleComputer(
       openedTabs.length > 0
         ? ` Opened ${openedTabs.length} new tab(s): ${openedTabs.map((t) => `[${t.id}] ${t.url}`).join(", ")}.`
         : "";
+    const chooserSuffix = fileChooserBlocked ? ` ${FILE_CHOOSER_HINT}` : "";
 
     return {
       success: true,
-      output: `${action} executed at (${x}, ${y}).${popupSuffix}`,
+      output: `${action} executed at (${x}, ${y}).${popupSuffix}${chooserSuffix}`,
       data: {
         action,
         x,
         y,
-        ...(openedTabs.length > 0 ? { openedTabs } : {})
+        ...(openedTabs.length > 0 ? { openedTabs } : {}),
+        ...(fileChooserBlocked ? { fileChooserBlocked: true } : {})
       }
     };
   }
@@ -393,10 +434,13 @@ export async function handleComputer(
       };
     }
     const repeat = typeof args.repeat === "number" ? args.repeat : 1;
-    await ctx.cdp.pressKeys(tabId, text, repeat);
+    const guarded = await ctx.cdp.withFileChooserGuard(tabId, () =>
+      ctx.cdp.pressKeys(tabId, text, repeat)
+    );
     return {
       success: true,
-      output: `Pressed key sequence '${text}'${repeat > 1 ? ` x${repeat}` : ""}.`
+      output: `Pressed key sequence '${text}'${repeat > 1 ? ` x${repeat}` : ""}.${guarded.fileChooser ? ` ${FILE_CHOOSER_HINT}` : ""}`,
+      ...(guarded.fileChooser ? { data: { fileChooserBlocked: true } } : {})
     };
   }
 

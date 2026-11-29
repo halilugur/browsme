@@ -1,4 +1,4 @@
-import type { ShortcutStep, ScheduleConfig, ToolResult } from "@browsme/shared";
+import { formatScheduleSummary, type ShortcutStep, type ScheduleConfig, type ToolResult } from "@browsme/shared";
 import type { ToolContext } from "./context.js";
 
 export async function handleShortcutsList(
@@ -8,7 +8,7 @@ export async function handleShortcutsList(
   const list = await ctx.shortcuts.load();
   const lines = list.map(
     (s) =>
-      `[${s.id}] ${s.name} (${s.steps.length} step(s)${s.schedule?.enabled ? `, every ${s.schedule.intervalMinutes}m` : ""})`
+      `[${s.id}] ${s.name} (${s.steps.length} step(s)${s.schedule?.enabled ? `, ${formatScheduleSummary(s.schedule)}` : ""})`
   );
   return {
     success: true,

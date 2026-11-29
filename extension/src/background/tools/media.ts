@@ -722,7 +722,7 @@ export async function handleGifCreator(
       } catch {
         await chrome.tabs.create({
           url: chrome.runtime.getURL("gif_viewer.html"),
-          active: true
+          active: false
         });
       }
     }

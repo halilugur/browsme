@@ -3,6 +3,17 @@ import type { BrowsmeSettings, FrameInfo, TabInfo, WindowInfo } from "@browsme/s
 export class TabManager {
   private managedGroupId: number | null = null;
   private agentCreatedTabIds = new Set<number>();
+  private agentCurrentTabId?: number;
+
+  setAgentCurrentTab(tabId: number): void {
+    this.agentCurrentTabId = tabId;
+  }
+
+  async getTabInfo(tabId: number): Promise<TabInfo> {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab?.id) throw new Error(`Tab ${tabId} not found.`);
+    return this.mapTab(tab);
+  }
 
   markAgentCreated(tabId: number): void {
     this.agentCreatedTabIds.add(tabId);
@@ -10,6 +21,9 @@ export class TabManager {
 
   handleTabRemoved(tabId: number): void {
     this.agentCreatedTabIds.delete(tabId);
+    if (this.agentCurrentTabId === tabId) {
+      this.agentCurrentTabId = undefined;
+    }
   }
 
   hasAgentCreatedTabs(): boolean {
@@ -126,7 +140,26 @@ export class TabManager {
           );
         }
       }
+      this.agentCurrentTabId = tab.id;
       return tab;
+    }
+
+    if (this.agentCurrentTabId !== undefined) {
+      try {
+        const agentTab = await chrome.tabs.get(this.agentCurrentTabId);
+        if (agentTab?.id) {
+          if (settings.accessScope === "tab_group") {
+            const groupId = await this.findManagedGroupId(settings);
+            if (groupId === null || agentTab.groupId === groupId) {
+              return agentTab;
+            }
+          } else {
+            return agentTab;
+          }
+        }
+      } catch {
+        this.agentCurrentTabId = undefined;
+      }
     }
 
     const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
@@ -186,6 +219,7 @@ export class TabManager {
       await this.ensureTabInManagedGroup(tab.id, settings);
     }
     const fresh = await chrome.tabs.get(tab.id);
+    this.agentCurrentTabId = fresh.id ?? tab.id;
     return this.mapTab(fresh);
   }
 
@@ -193,6 +227,9 @@ export class TabManager {
     if (tabIds.length === 0) return;
     for (const id of tabIds) {
       this.agentCreatedTabIds.delete(id);
+      if (this.agentCurrentTabId === id) {
+        this.agentCurrentTabId = undefined;
+      }
     }
     await chrome.tabs.remove(tabIds);
   }
@@ -238,6 +275,7 @@ export class TabManager {
   ): Promise<TabInfo> {
     const tab = await chrome.tabs.update(tabId, { active: true });
     if (!tab) throw new Error(`Tab ${tabId} not found.`);
+    this.agentCurrentTabId = tab.id ?? tabId;
     if (options.focusWindow === true && tab.windowId !== undefined) {
       await chrome.windows.update(tab.windowId, { focused: true });
     }
@@ -308,6 +346,119 @@ export class TabManager {
     });
   }
 
+  /**
+   * Identify the exact <iframe> element hosting `childFrameId` inside its parent:
+   * the child posts a token to window.parent and the parent matches
+   * `event.source` against each iframe's contentWindow. Works cross-origin, with
+   * srcdoc/about:blank frames and with several iframes sharing the same src.
+   */
+  private async probeFrameOffset(
+    tabId: number,
+    childFrameId: number,
+    parentFrameId: number
+  ): Promise<{ left: number; top: number } | null> {
+    const token = `bp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [parentFrameId] },
+        func: (tok: string) => {
+          const w = window as unknown as {
+            __browsmeFrameProbes?: Record<string, { left: number; top: number } | null>;
+          };
+          w.__browsmeFrameProbes ??= {};
+          w.__browsmeFrameProbes[tok] = null;
+          const onMsg = (e: MessageEvent) => {
+            const data = e.data as { __browsmeFrameProbe?: string } | null;
+            if (!data || data.__browsmeFrameProbe !== tok) return;
+            window.removeEventListener("message", onMsg, true);
+            e.stopImmediatePropagation();
+            for (const f of Array.from(document.querySelectorAll("iframe, frame"))) {
+              if ((f as HTMLIFrameElement).contentWindow === e.source) {
+                const rect = f.getBoundingClientRect();
+                const cs = getComputedStyle(f);
+                w.__browsmeFrameProbes![tok] = {
+                  left: Math.round(rect.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0)),
+                  top: Math.round(rect.top + f.clientTop + (parseFloat(cs.paddingTop) || 0))
+                };
+                return;
+              }
+            }
+          };
+          window.addEventListener("message", onMsg, true);
+          setTimeout(() => window.removeEventListener("message", onMsg, true), 3000);
+        },
+        args: [token]
+      });
+      await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [childFrameId] },
+        func: (tok: string) => {
+          window.parent.postMessage({ __browsmeFrameProbe: tok }, "*");
+        },
+        args: [token]
+      });
+      const res = await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [parentFrameId] },
+        func: async (tok: string) => {
+          const w = window as unknown as {
+            __browsmeFrameProbes?: Record<string, { left: number; top: number } | null>;
+          };
+          for (let i = 0; i < 20; i++) {
+            const hit = w.__browsmeFrameProbes?.[tok];
+            if (hit) {
+              delete w.__browsmeFrameProbes![tok];
+              return hit;
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          delete w.__browsmeFrameProbes?.[tok];
+          return null;
+        },
+        args: [token]
+      });
+      const out = res[0]?.result as { left?: unknown; top?: unknown } | null | undefined;
+      return out && typeof out.left === "number" && typeof out.top === "number" &&
+        Number.isFinite(out.left) && Number.isFinite(out.top)
+        ? { left: out.left, top: out.top }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Fallback when the probe cannot run: match the iframe by its src URL. */
+  private async guessFrameOffsetBySrc(
+    tabId: number,
+    parentFrameId: number,
+    childUrl: string
+  ): Promise<{ left: number; top: number } | null> {
+    try {
+      const res = await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [parentFrameId] },
+        func: (url: string) => {
+          for (const f of Array.from(document.querySelectorAll("iframe, frame"))) {
+            const src = (f as HTMLIFrameElement).src;
+            if (src && url.startsWith(src.split("#")[0] || "")) {
+              const rect = f.getBoundingClientRect();
+              return {
+                left: Math.round(rect.left + f.clientLeft),
+                top: Math.round(rect.top + f.clientTop)
+              };
+            }
+          }
+          return null;
+        },
+        args: [childUrl]
+      });
+      const out = res[0]?.result as { left?: unknown; top?: unknown } | null | undefined;
+      return out && typeof out.left === "number" && typeof out.top === "number" &&
+        Number.isFinite(out.left) && Number.isFinite(out.top)
+        ? { left: out.left, top: out.top }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   async resolveElementCoordinate(
     tabId: number,
     ref: string,
@@ -336,7 +487,8 @@ export class TabManager {
     let finalX = resolved.x;
     let finalY = resolved.y;
 
-    // If inside an iframe (frameId > 0), add parent iframe offsets up to top frame
+    // If inside an iframe (frameId > 0), add each ancestor iframe's content-box
+    // offset up to the top frame.
     if (frameId !== 0) {
       const frames = await this.listFrames(tabId);
       const frameMap = new Map(frames.map((f) => [f.frameId, f]));
@@ -346,23 +498,9 @@ export class TabManager {
         if (!curFrame) break;
         const parentId = curFrame.parentFrameId;
         if (parentId < 0) break;
-
-        const offsetRes = await chrome.scripting.executeScript({
-          target: { tabId, frameIds: [parentId] },
-          func: (childUrl: string) => {
-            const iframes = Array.from(document.querySelectorAll("iframe, frame"));
-            for (const f of iframes) {
-              const src = (f as HTMLIFrameElement).src;
-              if (src && childUrl.startsWith(src.split("#")[0] || "")) {
-                const rect = f.getBoundingClientRect();
-                return { left: Math.round(rect.left), top: Math.round(rect.top) };
-              }
-            }
-            return { left: 0, top: 0 };
-          },
-          args: [curFrame.url]
-        });
-        const offset = offsetRes[0]?.result as { left: number; top: number } | undefined;
+        const offset =
+          (await this.probeFrameOffset(tabId, curId, parentId)) ??
+          (await this.guessFrameOffsetBySrc(tabId, parentId, curFrame.url));
         if (offset) {
           finalX += offset.left;
           finalY += offset.top;

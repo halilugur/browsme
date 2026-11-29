@@ -73,7 +73,7 @@ node bridge/dist/cli.js <toolName> '{"arg":"value"}'
 
 - **Interaction:** `computer` (`screenshot` also supports `fullPage: true` or element `ref`), `browser_batch`, `wait_for` (`selector`, `text`, `url`, `networkIdle`)
 - **DOM & JS:** `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`, `extract_table`
-- **Navigation & Tabs:** `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `emulate_device`, `list_frames`
+- **Navigation & Tabs:** `navigate`, `tabs_context`, `tabs_create`, `tabs_close`, `tabs_activate`, `tabs_group`, `resize_window`, `emulate_device`, `list_frames` (always pass explicit `tabId`; agents never need `tabs_activate` for background work; use `form_input` for `<select>` rather than clicking it)
 - **Diagnostics:** `read_console_messages`, `read_network_requests`, `read_network_response`, `network_intercept`, `handle_dialog`
 - **Media & Files:** `gif_creator`, `file_upload`, `upload_image`, `page_pdf`
 - **Browser Data:** `cookies_manage`, `storage_manage`, `downloads_manage`, `history_search`, `bookmarks_manage`

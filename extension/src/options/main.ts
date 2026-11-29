@@ -11,6 +11,9 @@ import { brandLogoSvg, icon } from "../ui/icons.js";
 let snapshot: ExtensionStateSnapshot | null = null;
 let saveNotice = "";
 let copiedSnippet = false;
+// Unsaved edits on the page. Background STATE_UPDATED events arrive several times
+// per agent tool call; re-rendering would silently discard what the user typed.
+let dirty = false;
 
 const GROUP_COLOR_HEX: Record<BrowsmeSettings["defaultGroupColor"], string> = {
   grey: "#64748b",
@@ -36,6 +39,7 @@ async function load(): Promise<void> {
 async function savePatch(patch: Partial<BrowsmeSettings>): Promise<void> {
   await sendMsg({ type: "UPDATE_SETTINGS", settings: patch });
   saveNotice = "Settings saved";
+  dirty = false;
   await load();
   setTimeout(() => {
     saveNotice = "";
@@ -487,11 +491,10 @@ function render(): void {
 
   // 4. Visual Indicators & Idle Cleanup
   const glowSw = makeSwitch(s.indicators.showGlowBorder);
-  const bannerSw = makeSwitch(s.indicators.showStatusBanner ?? false);
+  const bannerSw = makeSwitch(s.indicators.showStatusBanner ?? true);
   const cursorSw = makeSwitch(s.indicators.showPhantomCursor);
   const labelsSw = makeSwitch(s.indicators.showActionLabels);
   const redactSw = makeSwitch(s.indicators.redactSensitiveFields);
-  const soundSw = makeSwitch(s.indicators.playNotificationSound);
 
   const autoHideInp = el("input", {
     type: "number",
@@ -521,7 +524,7 @@ function render(): void {
         showPhantomCursor: cursorSw.input.checked,
         showActionLabels: labelsSw.input.checked,
         redactSensitiveFields: redactSw.input.checked,
-        playNotificationSound: soundSw.input.checked,
+        playNotificationSound: false,
         autoHideAfterIdleMs: hideSec * 1000,
         autoDetachDebuggerSec: detachSec,
         autoCloseAgentTabsSec: closeSec
@@ -547,11 +550,10 @@ function render(): void {
       el("p", {}, "Configure on-page overlays and automatic detach/tab cleanup when automation finishes.")
     ),
     mkToggleRow("Viewport border glow", "Highlights active external automation around the page edge.", glowSw.node),
-    mkToggleRow("Status banner pill", "Shows a floating top/bottom tool banner with a Stop button (optional).", bannerSw.node),
+    mkToggleRow("Status banner pill", "Shows what the agent is doing (e.g. \u201cClicking\u201d) with a Stop button at the top of the page.", bannerSw.node),
     mkToggleRow("Phantom cursor & click ripples", "Animates cursor travel before clicks and scrolls.", cursorSw.node),
     mkToggleRow("Floating action labels", "Displays brief action captions near the cursor.", labelsSw.node),
     mkToggleRow("Redact sensitive inputs", "Masks passwords and OTP fields in the accessibility tree.", redactSw.node),
-    mkToggleRow("Error notification sound", "Plays an alert sound when a background task fails.", soundSw.node),
     el(
       "div",
       { class: "grid-3" },
@@ -565,7 +567,12 @@ function render(): void {
   // 5. Schedules & Backup
   const exportBtn = el("button", {}, icon("download", 14), "Export Settings JSON");
   exportBtn.addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify(s, null, 2)], { type: "application/json" });
+    // Never write the bridge auth token into a file that may be shared.
+    const exported = {
+      ...s,
+      bridge: { ...s.bridge, authToken: s.bridge.authToken ? "<redacted>" : "" }
+    };
+    const blob = new Blob([JSON.stringify(exported, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = el("a", { href: url, download: "browsme-settings.json" });
     a.click();
@@ -631,8 +638,22 @@ function render(): void {
   app.replaceChildren(layout);
 }
 
+document.addEventListener("input", (e) => {
+  if ((e.target as HTMLElement | null)?.closest?.(".content")) dirty = true;
+});
+document.addEventListener(
+  "click",
+  (e) => {
+    const t = e.target as HTMLElement | null;
+    if (t?.closest?.(".radio-card, .swatch")) dirty = true;
+  },
+  true
+);
+
 chrome.runtime.onMessage.addListener((msg) => {
-  if (msg?.type === "STATE_UPDATED") void load();
+  if (msg?.type !== "STATE_UPDATED") return;
+  if (dirty) return;
+  void load();
 });
 
 void load();

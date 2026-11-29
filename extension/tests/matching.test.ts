@@ -129,4 +129,15 @@ describe("scoreFindNodes local semantic matcher", () => {
     const res = scoreFindNodes(nodes, "Full Name");
     expect(res.matches[0]?.node.ref).toBe("ref_inp");
   });
+
+  it("matches non-Latin and Turkish dotless-i labels instead of stripping them", () => {
+    const nodes: AccessibilityFindNode[] = [
+      { ref: "ref_ru", depth: 1, role: "button", name: "Войти", meta: { visible: true, inViewport: true, disabled: false, texts: { text: "Войти" } } },
+      { ref: "ref_tr", depth: 1, role: "button", name: "Kapıyı Aç", meta: { visible: true, inViewport: true, disabled: false, texts: { text: "Kapıyı Aç" } } },
+      { ref: "ref_en", depth: 1, role: "button", name: "Cancel", meta: { visible: true, inViewport: true, disabled: false, texts: { text: "Cancel" } } }
+    ];
+    expect(scoreFindNodes(nodes, "войти").matches[0]?.node.ref).toBe("ref_ru");
+    expect(scoreFindNodes(nodes, "kapıyı aç").matches[0]?.node.ref).toBe("ref_tr");
+    expect(scoreFindNodes(nodes, "KAPIYI AC").matches[0]?.node.ref).toBe("ref_tr");
+  });
 });

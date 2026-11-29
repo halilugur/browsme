@@ -219,15 +219,28 @@ export async function handleFormInput(
         const inp = el as HTMLInputElement;
         const type = (inp.type || "text").toLowerCase();
         if (type === "checkbox" || type === "radio") {
-          const desired = Boolean(newValue);
+          const desired =
+            typeof newValue === "string" ? !["false", "0", "off", ""].includes(newValue.toLowerCase()) : Boolean(newValue);
           inp.focus();
-          if (inp.checked !== desired) {
-            inp.click();
+          if (inp.checked === desired) {
+            return { ok: true, message: `${type} '${targetRef}' already ${desired}.` };
           }
-          inp.checked = desired;
-          inp.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-          inp.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-          return { ok: true, message: `Set ${type} '${targetRef}' to ${desired}.` };
+          // click() toggles and fires input/change itself; dispatching them again
+          // made toggle-on-change handlers run twice and flip the state back.
+          inp.click();
+          if (inp.checked !== desired) {
+            inp.checked = desired;
+            inp.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+            inp.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+          }
+          return { ok: true, message: `Set ${type} '${targetRef}' to ${inp.checked}.` };
+        }
+        if (type === "file") {
+          return {
+            ok: false,
+            errorCode: "invalid_arguments",
+            error: `'${targetRef}' is a file input; use file_upload instead of form_input.`
+          };
         }
         const nativeSetter = Object.getOwnPropertyDescriptor(
           HTMLInputElement.prototype,
@@ -297,15 +310,30 @@ export async function handleFormInput(
       if ((el as HTMLElement).isContentEditable) {
         const editable = el as HTMLElement;
         editable.focus();
-        editable.textContent = String(newValue);
-        editable.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            composed: true,
-            data: String(newValue),
-            inputType: "insertText"
-          })
-        );
+        // Rich editors (ProseMirror, Lexical, Draft.js, Slate) ignore direct
+        // textContent writes and revert them; go through the editing pipeline.
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editable);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        let inserted = false;
+        try {
+          inserted = document.execCommand("insertText", false, String(newValue));
+        } catch {
+          inserted = false;
+        }
+        if (!inserted || (editable.innerText || "").trim() !== String(newValue).trim()) {
+          editable.textContent = String(newValue);
+          editable.dispatchEvent(
+            new InputEvent("input", {
+              bubbles: true,
+              composed: true,
+              data: String(newValue),
+              inputType: "insertText"
+            })
+          );
+        }
         return { ok: true, message: `Set contenteditable '${targetRef}' text.` };
       }
 
@@ -350,18 +378,21 @@ export async function handleGetPageText(
   const res = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [frameId] },
     func: (limit: number) => {
+      // Prefer the main landmark; a lone <article> is a good content root, but on
+      // feeds/listings (many articles) the first one is only a fragment.
+      const articles = document.querySelectorAll("article");
       const root =
-        document.querySelector("article") ||
-        document.querySelector("main") ||
-        document.querySelector('[role="main"]') ||
+        (document.querySelector("main") as HTMLElement | null) ||
+        (document.querySelector('[role="main"]') as HTMLElement | null) ||
+        (articles.length === 1 ? (articles[0] as HTMLElement) : null) ||
         document.body;
-      if (!root) return { title: document.title, url: location.href, text: "" };
+      if (!root) return { title: document.title, url: location.href, text: "", length: 0 };
 
-      const clone = root.cloneNode(true) as Element;
-      for (const el of clone.querySelectorAll("script, style, noscript, svg, template")) {
-        el.remove();
-      }
-      const raw = (clone as HTMLElement).innerText || clone.textContent || "";
+      // innerText must be read from the live (rendered) element: on a detached
+      // clone it degrades to textContent, losing every line break and including
+      // hidden text. Rendered innerText already skips script/style/hidden nodes.
+      let raw = root.innerText || "";
+      if (!raw.trim()) raw = root.textContent || "";
       const cleaned = raw
         .replace(/\r\n/g, "\n")
         .replace(/[ \t]+/g, " ")
@@ -456,19 +487,62 @@ export async function handleJavascriptTool(
     };
   }
 
-  // Specific iframe execution in MAIN world
+  // iframe: tag the frame's MAIN world, then evaluate through its CDP execution
+  // context (same REPL semantics as the top frame, and immune to page CSP).
+  const mark = `bfm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  await chrome.scripting.executeScript({
+    target: { tabId, frameIds: [frameId] },
+    world: "MAIN",
+    func: (m: string) => {
+      (globalThis as unknown as { __browsmeFrameMark?: string }).__browsmeFrameMark = m;
+    },
+    args: [mark]
+  });
+  const contextId = await ctx.cdp.findExecutionContextByMark(tabId, mark).catch(() => undefined);
+  if (contextId !== undefined) {
+    const evalRes = await ctx.cdp.evaluate(tabId, code, {
+      awaitPromise: true,
+      returnByValue: true,
+      contextId
+    });
+    if (evalRes.error) {
+      return { success: false, error: evalRes.error, errorCode: "tool_execution_failed" };
+    }
+    return {
+      success: true,
+      output:
+        evalRes.value === undefined
+          ? "undefined"
+          : typeof evalRes.value === "string"
+            ? evalRes.value
+            : JSON.stringify(evalRes.value, null, 2),
+      data: { value: evalRes.value, frameId, method: "cdp_context" }
+    };
+  }
+
+  // Fallback for cross-process iframes the tab debugger session cannot reach.
+  // Try the code as an expression first (REPL-like), then as a function body.
   const execRes = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [frameId] },
     world: "MAIN",
     func: async (src: string) => {
       try {
-        const fn = new Function(`return (async () => { ${src} })()`);
+        let fn: () => unknown;
+        const expr = src.trim().replace(/;+\s*$/, "");
+        try {
+          fn = new Function(`return (async () => (${expr}\n))()`) as () => unknown;
+        } catch {
+          fn = new Function(`return (async () => { ${src}\n })()`) as () => unknown;
+        }
         const value = await fn();
         return { ok: true, value };
       } catch (err) {
+        const msg = err instanceof Error ? err.stack || err.message : String(err);
         return {
           ok: false,
-          error: err instanceof Error ? err.stack || err.message : String(err)
+          error: /unsafe-eval|Content Security Policy/i.test(msg)
+            ? `${msg}\n(This cross-origin iframe's CSP blocks eval and it is not reachable through the tab's debugger session.)`
+            : msg
         };
       }
     },
@@ -495,7 +569,7 @@ export async function handleJavascriptTool(
         : typeof out.value === "string"
           ? out.value
           : JSON.stringify(out.value, null, 2),
-    data: { value: out.value, frameId }
+    data: { value: out.value, frameId, method: "scripting_main_world" }
   };
 }
 

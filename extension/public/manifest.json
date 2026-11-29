@@ -89,7 +89,6 @@
       "matches": ["<all_urls>"],
       "resources": [
         "gif_viewer.html",
-        "blocked.html",
         "sounds/notification.mp3"
       ]
     }

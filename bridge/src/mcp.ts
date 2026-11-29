@@ -3,6 +3,7 @@ import { TOOL_DEFINITIONS, type ToolResult } from "@browsme/shared";
 
 const baseUrl = (process.env.BROWSME_BRIDGE_URL || "http://127.0.0.1:9229").replace(/\/$/, "");
 const token = process.env.BROWSME_TOKEN || "";
+const MAX_DATA_CHARS = 60_000;
 
 function sendRpc(id: unknown, result: unknown) {
   process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
@@ -60,6 +61,11 @@ rl.on("line", async (line) => {
       return;
     }
 
+    if (req.method === "ping") {
+      sendRpc(req.id, {});
+      return;
+    }
+
     if (req.method === "tools/list") {
       const tools = await fetchTools();
       sendRpc(req.id, {
@@ -88,8 +94,27 @@ rl.on("line", async (line) => {
           content.push({ type: "image", data: img.data, mimeType: img.mimeType });
         }
       }
+      // Many tools (cookies, downloads, bookmarks, find, page_pdf, ...) return their
+      // actual payload in `data`; without it MCP clients only saw "Found 3 cookie(s)."
+      if (res.data !== undefined && res.data !== null) {
+        let dataText = "";
+        try {
+          dataText = JSON.stringify(res.data, null, 2);
+        } catch {
+          dataText = "";
+        }
+        if (dataText && dataText !== "{}" && !(res.output && res.output.includes(dataText))) {
+          content.push({
+            type: "text",
+            text:
+              dataText.length > MAX_DATA_CHARS
+                ? `${dataText.slice(0, MAX_DATA_CHARS)}\n…[data truncated at ${MAX_DATA_CHARS} of ${dataText.length} chars]`
+                : dataText
+          });
+        }
+      }
       if (content.length === 0) {
-        content.push({ type: "text", text: JSON.stringify(res.data ?? { ok: res.success }) });
+        content.push({ type: "text", text: JSON.stringify({ ok: res.success }) });
       }
       sendRpc(req.id, { content, isError: !res.success });
       return;

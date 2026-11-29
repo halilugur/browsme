@@ -1,4 +1,5 @@
 import type {
+  AgentActivityEntry,
   BridgeStatus,
   BrowsmeSettings,
   ConsoleMessageEntry,
@@ -354,6 +355,8 @@ export interface ExtensionStateSnapshot {
   gifStatus: GifRecorderStatus;
   workflowStatus: WorkflowRecorderStatus;
   agentRunning: boolean;
+  activeTools: AgentActivityEntry[];
+  lastActivityAt?: number;
   grantedDomains: string[];
 }
 

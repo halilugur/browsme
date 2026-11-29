@@ -83,6 +83,7 @@ export async function handleEmulateDevice(
       ctx.cdp.sendCommand(tabId, "Emulation.setLocaleOverride", { locale: "" }),
       ctx.cdp.sendCommand(tabId, "Network.emulateNetworkConditions", NETWORK_PROFILES.online!)
     ]);
+    ctx.cdp.setPinned(tabId, "emulation", false);
     return {
       success: true,
       output: `Cleared all device/media/network/geolocation emulation on tab ${tabId}.`,
@@ -215,6 +216,10 @@ export async function handleEmulateDevice(
   if (warnings.length > 0) {
     applied.warnings = warnings;
   }
+
+  // Emulation lives only as long as the debugger session; keep it attached
+  // (no idle auto-detach) until emulate_device {action:"reset"} or Stop.
+  ctx.cdp.setPinned(tabId, "emulation", true);
 
   const summary =
     Object.keys(applied)

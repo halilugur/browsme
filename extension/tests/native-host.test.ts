@@ -9,7 +9,8 @@ import {
   NativeHostSession,
   NativeMessageDecoder,
   computeUnpackedExtensionId,
-  encodeNativeMessage
+  encodeNativeMessage,
+  getNativeHostTargets
 } from "@browsme/bridge";
 import {
   ChunkAssembler,
@@ -377,5 +378,20 @@ describe("Chrome Native Messaging framing, embedded HTTP bridge, and extension I
     expect(missingRes.success).toBe(false);
     expect(missingRes.errorCode).toBe("invalid_arguments");
     expect(sent).toHaveLength(1);
+  });
+
+  it("targets every Chromium-based browser and Windows registry keys for native host install", () => {
+    const mac = getNativeHostTargets("darwin", "/Users/u");
+    expect(mac.find((t) => t.always)?.manifestDir).toBe(
+      "/Users/u/Library/Application Support/Google/Chrome/NativeMessagingHosts"
+    );
+    expect(mac.map((t) => t.browser)).toEqual(
+      expect.arrayContaining(["Chromium", "Brave", "Microsoft Edge", "Google Chrome Canary"])
+    );
+    const linux = getNativeHostTargets("linux", "/home/u");
+    expect(linux.some((t) => t.manifestDir === "/home/u/.config/chromium/NativeMessagingHosts")).toBe(true);
+    const win = getNativeHostTargets("win32", "C:\\Users\\u");
+    expect(win[0]?.registryKey).toBe("HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.browsme.host");
+    expect(win.some((t) => t.registryKey?.includes("Microsoft\\Edge"))).toBe(true);
   });
 });

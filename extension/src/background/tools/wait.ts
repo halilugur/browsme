@@ -111,6 +111,16 @@ export async function handleWaitFor(
             };
 
             if (sel) {
+              try {
+                document.createDocumentFragment().querySelector(sel);
+              } catch (err) {
+                // An invalid selector made 'detached'/'hidden' waits succeed instantly.
+                return {
+                  ok: false,
+                  invalidSelector: true,
+                  reason: `Invalid CSS selector '${sel}': ${err instanceof Error ? err.message : String(err)}`
+                };
+              }
               const el = queryWithShadows(sel);
               if (expectedState === "attached" && !el) {
                 return { ok: false, reason: `Selector '${sel}' not attached` };
@@ -139,7 +149,12 @@ export async function handleWaitFor(
         })
         .catch((err) => [{ result: { ok: false, reason: String(err) } }]);
 
-      const domStatus = evalRes[0]?.result as { ok: boolean; reason: string } | undefined;
+      const domStatus = evalRes[0]?.result as
+        | { ok: boolean; reason: string; invalidSelector?: boolean }
+        | undefined;
+      if (domStatus?.invalidSelector) {
+        return { success: false, error: domStatus.reason, errorCode: "invalid_arguments" };
+      }
       if (!domStatus?.ok) {
         ok = false;
         lastReason = domStatus?.reason || "DOM condition pending";
@@ -172,7 +187,7 @@ export async function handleWaitFor(
       };
     }
 
-    await new Promise((r) => setTimeout(r, pollMs));
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(0, deadline - Date.now()))));
   }
 
   return {

@@ -29,6 +29,38 @@ export interface ExtensionTransport {
   close?(reason?: string): void;
 }
 
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+function hostnameOf(hostHeader: string | undefined): string {
+  if (!hostHeader) return "";
+  const h = hostHeader.trim().toLowerCase();
+  if (h.startsWith("[")) {
+    const end = h.indexOf("]");
+    return end > 0 ? h.slice(0, end + 1) : h;
+  }
+  return h.split(":")[0] ?? "";
+}
+
+/**
+ * Browsers attach an Origin header to every cross-origin request and every
+ * WebSocket handshake. CLI / MCP / Node clients send none. Only the Browsme
+ * extension itself (chrome-extension://) is allowed to call from a browser
+ * context; any web page origin is rejected so websites cannot drive the browser
+ * through the local bridge (CSRF / DNS-rebinding protection).
+ */
+export function isTrustedBridgeOrigin(origin: string | undefined): boolean {
+  if (origin === undefined || origin === "") return true;
+  return /^chrome-extension:\/\/[a-p]{32}$/i.test(origin.trim());
+}
+
+export function isTrustedBridgeHost(hostHeader: string | undefined, configuredHost: string): boolean {
+  const name = hostnameOf(hostHeader);
+  if (!name) return true;
+  if (LOOPBACK_HOSTNAMES.has(name)) return true;
+  const configured = configuredHost.trim().toLowerCase();
+  return configured !== "0.0.0.0" && configured !== "::" && name === configured;
+}
+
 interface PendingCall {
   resolve: (result: ToolResult) => void;
   reject: (err: Error) => void;
@@ -251,8 +283,7 @@ export class BrowsmeBridgeServer {
 
     this.reqCounter += 1;
     const id = `req_${Date.now()}_${this.reqCounter}`;
-    const defaultTimeout =
-      tool === "file_upload" || tool === "upload_image" ? 120_000 : 30_000;
+    const defaultTimeout = this.defaultTimeoutFor(tool, normalized.args);
     const timeoutMs = Math.max(
       1000,
       Math.min(600_000, options.timeoutMs ?? defaultTimeout)
@@ -349,7 +380,16 @@ export class BrowsmeBridgeServer {
       return;
     }
 
-    const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+    if (
+      !isTrustedBridgeOrigin(req.headers.origin) ||
+      !isTrustedBridgeHost(req.headers.host, this.host)
+    ) {
+      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    const url = new URL(req.url || "/", "http://127.0.0.1");
     if (url.pathname !== this.wsPath) {
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       socket.destroy();
@@ -398,27 +438,66 @@ export class BrowsmeBridgeServer {
   }
 
   private async handleHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+    const url = new URL(req.url || "/", "http://127.0.0.1");
     const json = (status: number, body: unknown) => {
+      if (res.headersSent) return;
       res.writeHead(status, {
         "Content-Type": "application/json; charset=utf-8",
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization"
+        "Cache-Control": "no-store"
       });
       res.end(JSON.stringify(body));
     };
 
-    if (req.method === "OPTIONS") {
-      res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization"
+    // No CORS headers on purpose: web pages must never be able to call the bridge.
+    if (
+      !isTrustedBridgeOrigin(req.headers.origin) ||
+      !isTrustedBridgeHost(req.headers.host, this.host)
+    ) {
+      json(403, {
+        success: false,
+        error: "Forbidden: browser origins cannot access the Browsme bridge.",
+        errorCode: "permission_denied"
       });
+      return;
+    }
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
       res.end();
       return;
     }
 
+    try {
+      await this.routeHttp(req, url, json);
+    } catch (err) {
+      json(500, {
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+        errorCode: "tool_execution_failed"
+      });
+    }
+  }
+
+  private defaultTimeoutFor(tool: string, args: Record<string, unknown>): number {
+    if (tool === "file_upload" || tool === "upload_image") return 120_000;
+    if (tool === "browser_batch" || tool === "shortcuts_execute") return 300_000;
+    if (tool === "wait_for") {
+      const t = typeof args.timeoutMs === "number" ? args.timeoutMs : 15_000;
+      return Math.min(60_000, Math.max(200, t)) + 10_000;
+    }
+    if (tool === "computer" && (args.action === "wait" || args.action === "hold_key")) {
+      const d = typeof args.duration === "number" ? args.duration : 1;
+      return Math.min(30, Math.max(0, d)) * 1000 + 10_000;
+    }
+    if (tool === "gif_creator") return 120_000;
+    return 30_000;
+  }
+
+  private async routeHttp(
+    req: IncomingMessage,
+    url: URL,
+    json: (status: number, body: unknown) => void
+  ): Promise<void> {
     if (this.authToken && url.pathname.startsWith("/api/")) {
       const authHeader = req.headers.authorization;
       const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : "";

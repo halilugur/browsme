@@ -7,12 +7,30 @@ function normalizeDestinationUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
-async function waitForTabComplete(tabId: number, timeoutMs = 8000): Promise<void> {
+/**
+ * Wait for the navigation that was *just started* to finish. Polling
+ * `status === "complete"` right after `tabs.update` returns immediately for the
+ * old document (status has not flipped to "loading" yet), so first wait briefly
+ * for the load to begin, then for it to complete.
+ */
+async function waitForNavigationComplete(
+  tabId: number,
+  previousUrl: string | undefined,
+  signal: AbortSignal,
+  timeoutMs = 15_000
+): Promise<void> {
   const start = Date.now();
+  const startGraceMs = 1500;
+  let sawLoading = false;
   while (Date.now() - start < timeoutMs) {
+    if (signal.aborted) return;
     const t = await chrome.tabs.get(tabId);
-    if (t.status === "complete") return;
-    await new Promise((r) => setTimeout(r, 150));
+    if (t.status === "loading") sawLoading = true;
+    if (t.status === "complete") {
+      const urlChanged = previousUrl !== undefined && t.url !== undefined && t.url !== previousUrl;
+      if (sawLoading || urlChanged || Date.now() - start >= startGraceMs) return;
+    }
+    await new Promise((r) => setTimeout(r, 100));
   }
 }
 
@@ -41,6 +59,7 @@ export async function handleNavigate(
   await ctx.cdp.attach(tabId).catch(() => {});
   ctx.cdp.setBeforeunloadPolicy(tabId, beforeunloadPolicy);
 
+  const previousUrl = tab.url;
   const lower = rawUrl.toLowerCase();
   if (lower === "back") {
     await chrome.tabs.goBack(tabId);
@@ -54,8 +73,11 @@ export async function handleNavigate(
   }
 
   if (wait) {
-    await waitForTabComplete(tabId).catch(() => {});
+    await waitForNavigationComplete(tabId, previousUrl, ctx.signal).catch(() => {});
   }
+  // The policy only applies to this agent navigation; never leave it armed for
+  // later user-initiated navigations.
+  ctx.cdp.clearBeforeunloadPolicy(tabId);
 
   if (ctx.indicators.isTabActive(tabId)) {
     await ctx.indicators.syncTabOnLoad(tabId);
@@ -190,6 +212,20 @@ export async function handleTabsActivate(
       errorCode: "invalid_arguments"
     };
   }
+  const bringToFront =
+    args.bringToFront === true ||
+    (args.bringToFront === undefined && ctx.source === "sidepanel");
+
+  if (!bringToFront) {
+    const tab = await ctx.tabs.getTabInfo(tabId);
+    ctx.tabs.setAgentCurrentTab(tabId);
+    return {
+      success: true,
+      output: `Selected tab ${tab.id} as the agent's current tab (not brought to front).`,
+      data: tab
+    };
+  }
+
   const focusWindow =
     args.focusWindow === true ||
     (args.focusWindow === undefined && ctx.source === "sidepanel");

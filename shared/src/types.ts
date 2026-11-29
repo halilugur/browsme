@@ -89,11 +89,11 @@ export const DEFAULT_SETTINGS: BrowsmeSettings = {
   },
   indicators: {
     showGlowBorder: true,
-    showStatusBanner: false,
+    showStatusBanner: true,
     showPhantomCursor: true,
     showActionLabels: true,
     redactSensitiveFields: true,
-    playNotificationSound: true,
+    playNotificationSound: false,
     autoHideAfterIdleMs: 30_000,
     autoDetachDebuggerSec: 60,
     autoCloseAgentTabsSec: 30
@@ -329,6 +329,14 @@ export type ToolExecutionSource =
   | "native"
   | "shortcut"
   | "schedule";
+
+export interface AgentActivityEntry {
+  tool: string;
+  label: string;
+  tabId?: number;
+  source: ToolExecutionSource;
+  startedAt: number;
+}
 
 export interface ToolExecutionLogEntry {
   id: string;

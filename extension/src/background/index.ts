@@ -52,6 +52,8 @@ async function buildStateSnapshot(): Promise<ExtensionStateSnapshot> {
     gifStatus: gifRecorder.getStatus(),
     workflowStatus: workflowRecorder.getStatus(),
     agentRunning: registry.isRunning(),
+    activeTools: registry.getActivity().running,
+    lastActivityAt: registry.getActivity().lastActivityAt,
     grantedDomains: permissions.getGrantedDomains()
   };
 }

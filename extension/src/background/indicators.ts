@@ -14,12 +14,66 @@ export class IndicatorManager {
   private lastSettings: BrowsmeSettings | null = null;
   private lastBannerByTab = new Map<number, string | undefined>();
 
+  private injectFailedAt = new Map<number, number>();
+
+  /**
+   * Tabs that were already open when the extension was installed/reloaded (or
+   * pages that were restored from bfcache) have no content script, so the
+   * overlay silently never appeared. Inject the indicator scripts on demand.
+   */
+  private async injectIndicatorScripts(tabId: number): Promise<boolean> {
+    const lastFail = this.injectFailedAt.get(tabId);
+    if (lastFail && Date.now() - lastFail < 10_000) return false;
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ["content/cursor-motion.js", "content/visual-indicator.js"]
+      });
+      this.injectFailedAt.delete(tabId);
+      return true;
+    } catch {
+      // chrome://, Web Store, PDF viewer, etc. cannot be scripted
+      this.injectFailedAt.set(tabId, Date.now());
+      return false;
+    }
+  }
+
   private async sendToTab(tabId: number, msg: Record<string, unknown>): Promise<void> {
     try {
       await chrome.tabs.sendMessage(tabId, msg);
-    } catch {
-      // Content script might not exist on chrome:// or freshly loaded pages
+      return;
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      const missingReceiver = /receiving end does not exist|could not establish connection/i.test(text);
+      const wantsVisible =
+        msg.type === "SHOW_AGENT_INDICATORS" ||
+        msg.type === "SHOW_STATIC_INDICATOR" ||
+        msg.type === "UPDATE_PHANTOM_CURSOR";
+      if (!missingReceiver || !wantsVisible) return;
     }
+    if (!(await this.injectIndicatorScripts(tabId))) return;
+    try {
+      if (msg.type === "UPDATE_PHANTOM_CURSOR" && this.lastSettings) {
+        await chrome.tabs.sendMessage(tabId, this.buildShowMessage(this.lastSettings, tabId));
+      }
+      await chrome.tabs.sendMessage(tabId, msg);
+    } catch {
+      // Give up quietly; page may be navigating
+    }
+  }
+
+  private buildShowMessage(settings: BrowsmeSettings, tabId: number): Record<string, unknown> {
+    return {
+      type: "SHOW_AGENT_INDICATORS",
+      options: {
+        showGlowBorder: settings.indicators.showGlowBorder,
+        showStatusBanner: Boolean(settings.indicators.showStatusBanner),
+        showPhantomCursor: settings.indicators.showPhantomCursor,
+        showActionLabels: settings.indicators.showActionLabels,
+        bannerText: this.lastBannerByTab.get(tabId),
+        tabIcon: BROWSME_FAVICON_DATA_URL
+      }
+    };
   }
 
   getMainTabId(): number | undefined {
@@ -44,17 +98,7 @@ export class IndicatorManager {
     this.staticDismissed = false;
     this.lastSettings = settings;
     this.lastBannerByTab.set(tabId, bannerText);
-    await this.sendToTab(tabId, {
-      type: "SHOW_AGENT_INDICATORS",
-      options: {
-        showGlowBorder: settings.indicators.showGlowBorder,
-        showStatusBanner: Boolean(settings.indicators.showStatusBanner),
-        showPhantomCursor: settings.indicators.showPhantomCursor,
-        showActionLabels: settings.indicators.showActionLabels,
-        bannerText,
-        tabIcon: BROWSME_FAVICON_DATA_URL
-      }
-    });
+    await this.sendToTab(tabId, this.buildShowMessage(settings, tabId));
 
     // Show subtle static pill on sibling tabs in the same tab group
     try {
@@ -77,18 +121,7 @@ export class IndicatorManager {
 
   async syncTabOnLoad(tabId: number): Promise<void> {
     if (this.activeTabs.has(tabId) && this.lastSettings) {
-      const s = this.lastSettings;
-      await this.sendToTab(tabId, {
-        type: "SHOW_AGENT_INDICATORS",
-        options: {
-          showGlowBorder: s.indicators.showGlowBorder,
-          showStatusBanner: Boolean(s.indicators.showStatusBanner),
-          showPhantomCursor: s.indicators.showPhantomCursor,
-          showActionLabels: s.indicators.showActionLabels,
-          bannerText: this.lastBannerByTab.get(tabId),
-          tabIcon: BROWSME_FAVICON_DATA_URL
-        }
-      });
+      await this.sendToTab(tabId, this.buildShowMessage(this.lastSettings, tabId));
       return;
     }
     if (!this.staticDismissed && this.staticGroupTabs.has(tabId)) {

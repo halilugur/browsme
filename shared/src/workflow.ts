@@ -43,6 +43,24 @@ export function compileRecordedEventsToSteps(
     }
 
     if (ev.kind === "input" || ev.kind === "select") {
+      // Refs (ref_N) only live as long as the recorded page; a saved shortcut is
+      // replayed on a fresh page load, so a CSS selector is the durable target.
+      if (ev.selector) {
+        const valJson = JSON.stringify(maskedValue ?? "");
+        const selJson = JSON.stringify(ev.selector);
+        const assign =
+          typeof maskedValue === "boolean"
+            ? `if (el.checked !== ${valJson}) el.click();`
+            : `const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype; const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; if (setter) setter.call(el, ${valJson}); else el.value = ${valJson}; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));`;
+        return {
+          id,
+          tool: "javascript_tool",
+          args: {
+            action: "javascript_exec",
+            text: `(() => { const el = document.querySelector(${selJson}); if (!el) throw new Error('Element not found: ' + ${selJson}); el.focus(); ${assign} return true; })()`
+          }
+        };
+      }
       if (ev.ref) {
         return {
           id,
@@ -50,18 +68,6 @@ export function compileRecordedEventsToSteps(
           args: {
             ref: ev.ref,
             value: maskedValue ?? ""
-          }
-        };
-      }
-      if (ev.selector) {
-        const valJson = JSON.stringify(maskedValue ?? "");
-        const selJson = JSON.stringify(ev.selector);
-        return {
-          id,
-          tool: "javascript_tool",
-          args: {
-            action: "javascript_exec",
-            text: `(() => { const el = document.querySelector(${selJson}); if (!el) throw new Error('Element not found'); el.focus(); el.value = ${valJson}; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); })()`
           }
         };
       }
@@ -86,8 +92,9 @@ export function compileRecordedEventsToSteps(
       };
     }
 
-    // click
-    if (ev.ref) {
+    // click: replay by coordinate (refs are stale after reload); fall back to ref
+    // only when no coordinate was captured.
+    if (!ev.coordinate && ev.ref) {
       return {
         id,
         tool: "computer",

@@ -1,6 +1,7 @@
 import {
   getToolDefinition,
   validateToolArgs,
+  type AgentActivityEntry,
   type ToolExecutionLogEntry,
   type ToolExecutionSource,
   type ToolResult
@@ -102,6 +103,72 @@ const HANDLERS: Record<string, ToolHandler> = {
 
 const MAX_LOGS = 100;
 
+// Tools that act on browser-wide state (or only orchestrate other tools) do not
+// get page overlays; everything that touches a page shows glow/cursor/banner.
+const NON_PAGE_TOOLS = new Set([
+  "tabs_context",
+  "tabs_create",
+  "tabs_close",
+  "tabs_group",
+  "cookies_manage",
+  "downloads_manage",
+  "history_search",
+  "bookmarks_manage",
+  "shortcuts_list",
+  "shortcuts_execute",
+  "shortcuts_save",
+  "shortcuts_delete",
+  "workflow_recorder",
+  "gif_creator",
+  "browser_batch"
+]);
+
+export function describeToolAction(toolName: string, args: Record<string, unknown>): string {
+  const action = typeof args.action === "string" ? args.action : "";
+  if (toolName === "computer") {
+    const labels: Record<string, string> = {
+      left_click: "Clicking",
+      right_click: "Right-clicking",
+      middle_click: "Middle-clicking",
+      double_click: "Double-clicking",
+      triple_click: "Triple-clicking",
+      left_click_drag: "Dragging",
+      mouse_move: "Moving pointer",
+      hover: "Hovering",
+      scroll: "Scrolling",
+      scroll_to: "Scrolling to element",
+      type: "Typing",
+      key: "Pressing keys",
+      hold_key: "Holding key",
+      wait: "Waiting",
+      screenshot: "Taking screenshot",
+      zoom: "Zooming screenshot"
+    };
+    return labels[action] ?? `computer ${action}`.trim();
+  }
+  const labels: Record<string, string> = {
+    navigate: "Navigating",
+    read_page: "Reading page",
+    find: "Finding element",
+    form_input: "Filling form",
+    get_page_text: "Reading text",
+    javascript_tool: "Running script",
+    extract_table: "Extracting table",
+    wait_for: "Waiting for page",
+    file_upload: "Uploading file",
+    upload_image: "Uploading image",
+    page_pdf: "Printing PDF",
+    emulate_device: "Emulating device",
+    read_console_messages: "Reading console",
+    read_network_requests: "Reading network",
+    read_network_response: "Reading response",
+    network_intercept: "Intercepting network",
+    handle_dialog: "Handling dialog",
+    storage_manage: "Reading storage"
+  };
+  return labels[toolName] ?? toolName;
+}
+
 export interface ToolRegistryDeps {
   cdp: CdpManager;
   tabs: TabManager;
@@ -117,6 +184,8 @@ export interface ToolRegistryDeps {
 export class ToolRegistry {
   private logs: ToolExecutionLogEntry[] = [];
   private activeControllers = new Set<AbortController>();
+  private activity = new Map<AbortController, AgentActivityEntry>();
+  private lastActivityAt: number | undefined;
   private idleHideTimer: ReturnType<typeof setTimeout> | null = null;
   private idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
   private onStateChange?: () => void;
@@ -133,6 +202,36 @@ export class ToolRegistry {
 
   isRunning(): boolean {
     return this.activeControllers.size > 0;
+  }
+
+  getActivity(): { running: AgentActivityEntry[]; lastActivityAt?: number } {
+    return {
+      running: Array.from(this.activity.values()).sort((a, b) => a.startedAt - b.startedAt),
+      lastActivityAt: this.lastActivityAt
+    };
+  }
+
+  /** Toolbar badge: visible from any tab, even when the agent works in a background tab. */
+  private updateActionBadge(): void {
+    const action = (globalThis as { chrome?: typeof chrome }).chrome?.action;
+    if (!action?.setBadgeText) return;
+    const running = Array.from(this.activity.values()).filter((a) => a.source !== "sidepanel");
+    const latest = running[running.length - 1];
+    try {
+      void action.setBadgeText({ text: latest ? "RUN" : "" })?.catch?.(() => {});
+      if (latest) {
+        void action.setBadgeBackgroundColor?.({ color: "#00B8C8" })?.catch?.(() => {});
+        void action
+          .setTitle?.({
+            title: `Browsme — agent ${latest.label}${latest.tabId !== undefined ? ` (tab ${latest.tabId})` : ""}`
+          })
+          ?.catch?.(() => {});
+      } else {
+        void action.setTitle?.({ title: "Open Browsme" })?.catch?.(() => {});
+      }
+    } catch {
+      // Badge is best-effort
+    }
   }
 
   private clearIdleHideTimer(): void {
@@ -190,6 +289,8 @@ export class ToolRegistry {
       ctrl.abort();
     }
     this.activeControllers.clear();
+    this.activity.clear();
+    this.updateActionBadge();
     void this.deps.indicators.hideAll();
     void this.deps.cdp.detachAll();
     this.onStateChange?.();
@@ -273,11 +374,12 @@ export class ToolRegistry {
       } catch {
         // Tab lookup validated inside handler
       }
-    } else if (!targetUrl) {
+    } else if (!NON_PAGE_TOOLS.has(toolName) || !targetUrl) {
       try {
         const activeTab = await this.deps.tabs.resolveTabId(undefined, settings);
         targetTabId = activeTab.id;
-        targetUrl = activeTab.url;
+        // A destination URL (navigate) is what the permission policy must judge.
+        targetUrl = targetUrl ?? activeTab.url;
       } catch {
         // Browser-wide tools may run without an active tab
       }
@@ -315,24 +417,24 @@ export class ToolRegistry {
     this.clearIdleHideTimer();
     this.clearIdleCloseTimer();
     const controller = new AbortController();
+    const label = describeToolAction(toolName, rawArgs);
     this.activeControllers.add(controller);
+    this.activity.set(controller, {
+      tool: toolName,
+      label,
+      tabId: targetTabId,
+      source,
+      startedAt: start
+    });
+    this.lastActivityAt = Date.now();
+    this.updateActionBadge();
     this.onStateChange?.();
 
     const showVisuals =
-      targetTabId !== undefined &&
-      source !== "sidepanel" &&
-      (def.category === "interaction" ||
-        def.category === "dom" ||
-        toolName === "navigate" ||
-        toolName === "file_upload" ||
-        toolName === "upload_image");
+      targetTabId !== undefined && source !== "sidepanel" && !NON_PAGE_TOOLS.has(toolName);
 
     if (showVisuals && targetTabId !== undefined) {
-      await this.deps.indicators.show(
-        targetTabId,
-        settings,
-        `Browsme: ${toolName}`
-      );
+      await this.deps.indicators.show(targetTabId, settings, `Browsme · ${label}`);
     }
 
     let result: ToolResult;
@@ -344,7 +446,28 @@ export class ToolRegistry {
         executeTool: (name, args, s) => this.execute(name, args, s ?? source)
       };
 
-      result = await handler(rawArgs, ctx);
+      // Stop must take effect immediately even if a handler is stuck awaiting
+      // a page (e.g. a never-resolving Promise in javascript_tool).
+      const aborted = new Promise<never>((_, reject) => {
+        if (controller.signal.aborted) reject(new Error("Aborted"));
+        controller.signal.addEventListener("abort", () => reject(new Error("Aborted")), {
+          once: true
+        });
+      });
+      aborted.catch(() => {});
+      const work = handler(rawArgs, ctx);
+      work.catch(() => {});
+      result = await Promise.race([work, aborted]);
+
+      if (
+        result.success &&
+        toolName === "tabs_create" &&
+        source !== "sidepanel" &&
+        typeof (result.data as { id?: unknown } | undefined)?.id === "number"
+      ) {
+        const newTabId = (result.data as { id: number }).id;
+        await this.deps.indicators.show(newTabId, settings, "Browsme · Opened tab");
+      }
     } catch (err) {
       const isAborted = controller.signal.aborted;
       result = {
@@ -358,6 +481,9 @@ export class ToolRegistry {
       };
     } finally {
       this.activeControllers.delete(controller);
+      this.activity.delete(controller);
+      this.lastActivityAt = Date.now();
+      this.updateActionBadge();
       if (this.activeControllers.size === 0) {
         if (showVisuals || this.deps.indicators.hasActiveIndicators()) {
           this.scheduleIdleHide(settings.indicators.autoHideAfterIdleMs ?? 30_000);
@@ -385,10 +511,6 @@ export class ToolRegistry {
       durationMs: Date.now() - start,
       timestamp: Date.now()
     });
-
-    if (!result.success && settings.indicators.playNotificationSound && source !== "sidepanel") {
-      void this.deps.offscreen.playNotificationSound(0.4);
-    }
 
     return result;
   }

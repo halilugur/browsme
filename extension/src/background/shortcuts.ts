@@ -83,6 +83,7 @@ export class ShortcutManager {
     if (!chrome.alarms) return;
     try {
       const existing = await chrome.alarms.getAll();
+      const existingByName = new Map(existing.map((a) => [a.name, a]));
       const desiredIds = new Set<string>();
       const now = Date.now();
 
@@ -93,15 +94,26 @@ export class ShortcutManager {
 
         if (freq === "interval") {
           const period = Math.max(1, sc.schedule.intervalMinutes ?? 60);
-          sc.schedule.nextRunAt = now + period * 60_000;
           desiredIds.add(alarmName);
-          await chrome.alarms.create(alarmName, { periodInMinutes: period });
+          const current = existingByName.get(alarmName);
+          // syncAlarms runs on every service-worker start (MV3 workers restart
+          // every few minutes). Re-creating the alarm restarted its countdown, so
+          // interval shortcuts longer than the worker lifetime never fired.
+          if (current && current.periodInMinutes === period) {
+            sc.schedule.nextRunAt = current.scheduledTime;
+          } else {
+            await chrome.alarms.create(alarmName, { periodInMinutes: period });
+            sc.schedule.nextRunAt = now + period * 60_000;
+          }
         } else {
           const nextMs = computeNextScheduledTime(sc.schedule, now);
           sc.schedule.nextRunAt = nextMs ?? undefined;
           if (nextMs !== null) {
             desiredIds.add(alarmName);
-            await chrome.alarms.create(alarmName, { when: nextMs });
+            const current = existingByName.get(alarmName);
+            if (!current || current.periodInMinutes !== undefined || Math.abs(current.scheduledTime - nextMs) > 1000) {
+              await chrome.alarms.create(alarmName, { when: nextMs });
+            }
           } else if (freq === "once") {
             sc.schedule.enabled = false;
           }

@@ -175,7 +175,7 @@ async function refreshAll(): Promise<void> {
   } catch {
     // Ignore transient reload
   }
-  render();
+  renderPreservingInput();
 }
 
 async function refreshInspectorData(): Promise<void> {
@@ -403,8 +403,103 @@ function renderTopBar(): HTMLElement {
     stopBtn
   );
 
-  return el("header", { class: "topbar" }, row1, row2);
+  return el("header", { class: "topbar" }, row1, row2, renderActivityStrip());
 }
+
+function formatAgo(ms: number): string {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min}m`;
+  return `${Math.round(min / 60)}h`;
+}
+
+/**
+ * Always-visible answer to "is the agent doing something right now?": shows the
+ * tool currently running for an external agent (MCP/CLI/WS/shortcut) and on
+ * which tab, or how long ago the last action happened.
+ */
+function renderActivityStrip(): HTMLElement {
+  const snap = state.snapshot;
+  const running = (snap?.activeTools ?? []).filter((a) => a.source !== "sidepanel");
+  const latest = running[running.length - 1];
+  const strip = el("div", {
+    class: "activity-strip",
+    id: "activity-strip",
+    "data-running": latest ? "true" : "false",
+    role: "status",
+    "aria-live": "polite"
+  });
+  let text: string;
+  if (latest) {
+    const tab = state.tabs.find((t) => t.id === latest.tabId);
+    const where =
+      latest.tabId !== undefined
+        ? ` · tab #${latest.tabId}${tab?.title ? ` (${tab.title.slice(0, 28)})` : ""}`
+        : "";
+    const extra = running.length > 1 ? ` +${running.length - 1}` : "";
+    text = `Agent active: ${latest.label}${where} · ${formatAgo(Date.now() - latest.startedAt)} · via ${latest.source}${extra}`;
+  } else if (snap?.lastActivityAt) {
+    text = `Agent idle · last action ${formatAgo(Date.now() - snap.lastActivityAt)} ago`;
+  } else {
+    text = "Agent idle · no actions yet in this session";
+  }
+  strip.append(el("span", { class: "activity-dot" }), el("span", { class: "activity-text", title: text }, text));
+  if (latest?.tabId !== undefined) {
+    const goBtn = el("button", { class: "activity-go", title: "Show the tab the agent is working in" }, "Show");
+    const targetTabId = latest.tabId;
+    goBtn.addEventListener("click", async () => {
+      await sendMsg({
+        type: "EXECUTE_TOOL",
+        tool: "tabs_activate",
+        args: { tabId: targetTabId, bringToFront: true },
+        source: "sidepanel"
+      });
+      state.selectedTabId = targetTabId;
+      await refreshAll();
+    });
+    strip.append(goBtn);
+  }
+  return strip;
+}
+
+function isEditingField(): boolean {
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !document.getElementById("app")?.contains(active)) return false;
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return true;
+  if (active instanceof HTMLInputElement) {
+    return !["checkbox", "radio", "button", "submit"].includes(active.type);
+  }
+  return active.isContentEditable;
+}
+
+let pendingRender = false;
+
+/** Background updates must not wipe what the user is typing in the panel. */
+function renderPreservingInput(): void {
+  if (isEditingField()) {
+    pendingRender = true;
+    const strip = document.getElementById("activity-strip");
+    strip?.replaceWith(renderActivityStrip());
+    return;
+  }
+  pendingRender = false;
+  render();
+}
+
+document.addEventListener("focusout", () => {
+  setTimeout(() => {
+    if (pendingRender && !isEditingField()) {
+      pendingRender = false;
+      render();
+    }
+  }, 0);
+});
+
+setInterval(() => {
+  const strip = document.getElementById("activity-strip");
+  if (strip && document.visibilityState === "visible") strip.replaceWith(renderActivityStrip());
+}, 1000);
 
 function renderTabsBar(): HTMLElement {
   const pendingCount = state.snapshot?.pendingPermissions.length ?? 0;
@@ -1179,12 +1274,17 @@ function renderFlowsTab(): HTMLElement {
   for (const sc of shortcuts) {
     const runBtn = el("button", { class: "btn-icon-sm btn-primary", title: "Run shortcut" }, icon("play", 11));
     runBtn.addEventListener("click", async () => {
-      const res = await sendMsg({
+      const res = await sendMsg<{ allSucceeded?: boolean; success?: boolean; error?: string }>({
         type: "SHORTCUT_RUN",
         id: sc.id,
         tabId: state.selectedTabId
       });
-      state.lastResult = { success: true, output: JSON.stringify(res, null, 2) };
+      const ok = Boolean(res?.allSucceeded);
+      state.lastResult = {
+        success: ok,
+        output: JSON.stringify(res, null, 2),
+        ...(ok ? {} : { error: res?.error || `Shortcut '${sc.name}' had failing steps:\n${JSON.stringify(res, null, 2)}` })
+      };
       state.activeTab = "tools";
       await refreshAll();
     });
@@ -1313,14 +1413,26 @@ function renderFlowsTab(): HTMLElement {
   const saveBtn = el("button", { class: "btn-md btn-primary" }, "Save Shortcut");
   saveBtn.addEventListener("click", async () => {
     if (!state.shortcutName.trim()) return;
-    const steps = JSON.parse(state.shortcutStepsJson);
+    let steps: unknown;
+    try {
+      steps = JSON.parse(state.shortcutStepsJson);
+    } catch (err) {
+      state.lastResult = {
+        success: false,
+        error: `Steps JSON is invalid: ${err instanceof Error ? err.message : String(err)}`
+      };
+      state.activeTab = "tools";
+      render();
+      return;
+    }
     const schedule: ScheduleConfig | undefined = state.schedEnabled
       ? {
           enabled: true,
           frequency: state.schedFreq,
-          intervalMinutes: Number(state.schedIntervalMin) || 30,
+          intervalMinutes: Math.max(1, Number(state.schedIntervalMin) || 30),
           timeOfDay: state.schedTimeOfDay || "09:00",
-          dayOfWeek: Number(state.schedDayOfWeek) || 1,
+          // 0 = Sunday is valid; `|| 1` silently turned Sunday into Monday.
+          dayOfWeek: Number.isFinite(Number(state.schedDayOfWeek)) ? Number(state.schedDayOfWeek) : 1,
           dayOfMonth: Number(state.schedDayOfMonth) || 1,
           month: Number(state.schedMonth) || 1,
           runAt: state.schedRunAt ? new Date(state.schedRunAt).toISOString() : undefined,
@@ -1452,9 +1564,15 @@ function render(): void {
   app.replaceChildren(renderTopBar(), renderTabsBar(), body);
 }
 
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "STATE_UPDATED") {
-    void refreshAll();
+    // Agents emit several updates per tool call; coalesce them.
+    if (refreshTimer) return;
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      void refreshAll();
+    }, 120);
   }
 });
 

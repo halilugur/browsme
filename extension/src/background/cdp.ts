@@ -100,6 +100,13 @@ export class CdpManager {
   private lastNetworkActivityByTab = new Map<number, number>();
   private interceptRulesByTab = new Map<number, NetworkInterceptRule[]>();
   private dialogsByTab = new Map<number, JsDialogInfo>();
+  private lastFileChooserByTab = new Map<
+    number,
+    { backendNodeId?: number; mode?: string; at: number }
+  >();
+  private fileChooserGuardRefs = new Map<number, number>();
+  private executionContextsByTab = new Map<number, Map<number, { isDefault: boolean }>>();
+  private pinReasonsByTab = new Map<number, Set<string>>();
   private beforeunloadPolicyByTab = new Map<number, "accept" | "dismiss">();
   private beforeunloadOutcomeByTab = new Map<number, BeforeunloadOutcome>();
   private screencastRefs = new Map<number, { count: number; stopTimer?: ReturnType<typeof setTimeout> }>();
@@ -139,6 +146,11 @@ export class CdpManager {
       this.inFlightNetworkByTab.delete(tabId);
       this.lastNetworkActivityByTab.delete(tabId);
       this.interceptRulesByTab.delete(tabId);
+      this.lastFileChooserByTab.delete(tabId);
+      this.fileChooserGuardRefs.delete(tabId);
+      this.pinReasonsByTab.delete(tabId);
+      this.executionContextsByTab.delete(tabId);
+      this.clearIdleDetachTimer(tabId);
     });
   }
 
@@ -147,6 +159,29 @@ export class CdpManager {
     method: string,
     params: Record<string, unknown>
   ): void {
+    if (method === "Runtime.executionContextCreated") {
+      const c = params.context as
+        | { id?: number; auxData?: { isDefault?: boolean } }
+        | undefined;
+      if (typeof c?.id === "number") {
+        let map = this.executionContextsByTab.get(tabId);
+        if (!map) {
+          map = new Map();
+          this.executionContextsByTab.set(tabId, map);
+        }
+        map.set(c.id, { isDefault: Boolean(c.auxData?.isDefault) });
+      }
+      return;
+    }
+    if (method === "Runtime.executionContextDestroyed") {
+      const id = params.executionContextId;
+      if (typeof id === "number") this.executionContextsByTab.get(tabId)?.delete(id);
+      return;
+    }
+    if (method === "Runtime.executionContextsCleared") {
+      this.executionContextsByTab.delete(tabId);
+      return;
+    }
     if (method === "Runtime.consoleAPICalled") {
       const args = Array.isArray(params.args) ? params.args : [];
       let text = "";
@@ -308,8 +343,10 @@ export class CdpManager {
       void this.handleFetchPaused(tabId, params);
     } else if (method === "Page.javascriptDialogOpening") {
       const dialogType = String(params.type || "alert") as JsDialogInfo["type"];
-      if (dialogType === "beforeunload") {
-        const policy = this.beforeunloadPolicyByTab.get(tabId) ?? "dismiss";
+      const policy = dialogType === "beforeunload" ? this.beforeunloadPolicyByTab.get(tabId) : undefined;
+      if (dialogType === "beforeunload" && policy) {
+        // Only auto-resolve when the agent armed a policy (navigate / handle_dialog).
+        // A user closing or leaving the page must keep seeing the native prompt.
         const accept = policy === "accept";
         this.beforeunloadPolicyByTab.delete(tabId);
         this.beforeunloadOutcomeByTab.set(tabId, {
@@ -337,6 +374,12 @@ export class CdpManager {
       }
     } else if (method === "Page.javascriptDialogClosed") {
       this.dialogsByTab.delete(tabId);
+    } else if (method === "Page.fileChooserOpened") {
+      this.lastFileChooserByTab.set(tabId, {
+        backendNodeId: typeof params.backendNodeId === "number" ? params.backendNodeId : undefined,
+        mode: typeof params.mode === "string" ? params.mode : undefined,
+        at: Date.now()
+      });
     } else if (method === "Page.frameNavigated") {
       const frame = params.frame as { parentId?: string; url?: string } | undefined;
       if (frame && !frame.parentId) {
@@ -395,6 +438,10 @@ export class CdpManager {
 
   setBeforeunloadPolicy(tabId: number, policy: "accept" | "dismiss"): void {
     this.beforeunloadPolicyByTab.set(tabId, policy);
+  }
+
+  clearBeforeunloadPolicy(tabId: number): void {
+    this.beforeunloadPolicyByTab.delete(tabId);
   }
 
   consumeBeforeunloadOutcome(tabId: number): BeforeunloadOutcome | undefined {
@@ -569,6 +616,7 @@ export class CdpManager {
     if (idx >= 0) rules[idx] = rule;
     else rules.push(rule);
     this.interceptRulesByTab.set(tabId, rules);
+    this.clearIdleDetachTimer(tabId);
     if (wasEmpty) {
       await this.sendCommand(tabId, "Fetch.enable", {
         patterns: [{ urlPattern: "*", requestStage: "Request" }]
@@ -585,6 +633,7 @@ export class CdpManager {
     if (next.length === 0) {
       this.interceptRulesByTab.delete(tabId);
       await this.sendCommand(tabId, "Fetch.disable", {}).catch(() => {});
+      this.touchTabActivity(tabId);
     } else {
       this.interceptRulesByTab.set(tabId, next);
     }
@@ -601,6 +650,7 @@ export class CdpManager {
     this.interceptRulesByTab.delete(tabId);
     if (count > 0) {
       await this.sendCommand(tabId, "Fetch.disable", {}).catch(() => {});
+      this.touchTabActivity(tabId);
     }
     return count;
   }
@@ -633,9 +683,37 @@ export class CdpManager {
     }
   }
 
+  /**
+   * Keep the debugger attached while stateful CDP overrides are active. Detaching
+   * silently resets device emulation, network throttling and Fetch interception.
+   */
+  setPinned(tabId: number, reason: string, pinned: boolean): void {
+    let reasons = this.pinReasonsByTab.get(tabId);
+    if (pinned) {
+      if (!reasons) {
+        reasons = new Set();
+        this.pinReasonsByTab.set(tabId, reasons);
+      }
+      reasons.add(reason);
+      this.clearIdleDetachTimer(tabId);
+    } else if (reasons) {
+      reasons.delete(reason);
+      if (reasons.size === 0) this.pinReasonsByTab.delete(tabId);
+      if (this.attachedTabs.has(tabId)) this.touchTabActivity(tabId);
+    }
+  }
+
+  isPinned(tabId: number): boolean {
+    return (
+      (this.pinReasonsByTab.get(tabId)?.size ?? 0) > 0 ||
+      (this.interceptRulesByTab.get(tabId)?.length ?? 0) > 0
+    );
+  }
+
   private touchTabActivity(tabId: number): void {
     this.clearIdleDetachTimer(tabId);
     if (this.autoDetachSeconds <= 0) return;
+    if (this.isPinned(tabId)) return;
     const timer = setTimeout(() => {
       this.idleDetachTimers.delete(tabId);
       void this.detach(tabId);
@@ -653,6 +731,10 @@ export class CdpManager {
     this.lastNetworkActivityByTab.delete(tabId);
     this.interceptRulesByTab.delete(tabId);
     this.dialogsByTab.delete(tabId);
+    this.lastFileChooserByTab.delete(tabId);
+    this.fileChooserGuardRefs.delete(tabId);
+    this.pinReasonsByTab.delete(tabId);
+    this.executionContextsByTab.delete(tabId);
     this.beforeunloadPolicyByTab.delete(tabId);
     this.beforeunloadOutcomeByTab.delete(tabId);
     this.screencastRefs.delete(tabId);
@@ -699,6 +781,9 @@ export class CdpManager {
     this.clearIdleDetachTimer(tabId);
     if (!this.attachedTabs.has(tabId)) return;
     this.attachedTabs.delete(tabId);
+    this.pinReasonsByTab.delete(tabId);
+    this.fileChooserGuardRefs.delete(tabId);
+    this.executionContextsByTab.delete(tabId);
     try {
       await chrome.debugger.detach({ tabId });
     } catch {
@@ -746,6 +831,50 @@ export class CdpManager {
         return await this.rawCommand<T>(tabId, method, params);
       }
       throw err;
+    }
+  }
+
+  /**
+   * Run an agent input action while native file pickers are intercepted, so a
+   * click on an upload button cannot pop an OS dialog that steals focus. The
+   * interception is scoped to the action: the user's own clicks keep working.
+   */
+  async withFileChooserGuard<T>(
+    tabId: number,
+    action: () => Promise<T>,
+    settleMs = 200
+  ): Promise<{ result: T; fileChooser?: { backendNodeId?: number; mode?: string } }> {
+    const startedAt = Date.now();
+    await this.attach(tabId);
+    const refs = this.fileChooserGuardRefs.get(tabId) ?? 0;
+    this.fileChooserGuardRefs.set(tabId, refs + 1);
+    if (refs === 0) {
+      await this.rawCommand(tabId, "Page.setInterceptFileChooserDialog", { enabled: true }).catch(
+        () => {}
+      );
+    }
+    try {
+      const result = await action();
+      await new Promise((r) => setTimeout(r, settleMs));
+      const chooser = this.lastFileChooserByTab.get(tabId);
+      const opened = chooser && chooser.at >= startedAt ? chooser : undefined;
+      if (opened) this.lastFileChooserByTab.delete(tabId);
+      return {
+        result,
+        fileChooser: opened ? { backendNodeId: opened.backendNodeId, mode: opened.mode } : undefined
+      };
+    } finally {
+      const left = (this.fileChooserGuardRefs.get(tabId) ?? 1) - 1;
+      if (left <= 0) {
+        this.fileChooserGuardRefs.delete(tabId);
+        if (this.attachedTabs.has(tabId)) {
+          await this.rawCommand(tabId, "Page.setInterceptFileChooserDialog", {
+            enabled: false
+          }).catch(() => {});
+        }
+      } else {
+        this.fileChooserGuardRefs.set(tabId, left);
+      }
     }
   }
 
@@ -1124,8 +1253,9 @@ export class CdpManager {
       const originBefore = await this.getMainFrameUrl(tabId);
 
       const layout = await this.sendCommand<{
-        cssLayoutViewport?: { clientWidth?: number; clientHeight?: number };
-        layoutViewport?: { clientWidth?: number; clientHeight?: number };
+        cssLayoutViewport?: { clientWidth?: number; clientHeight?: number; pageX?: number; pageY?: number };
+        layoutViewport?: { clientWidth?: number; clientHeight?: number; pageX?: number; pageY?: number };
+        cssVisualViewport?: { pageX?: number; pageY?: number };
         cssContentSize?: { width?: number; height?: number };
         contentSize?: { width?: number; height?: number };
       }>(tabId, "Page.getLayoutMetrics");
@@ -1148,11 +1278,18 @@ export class CdpManager {
       let captureH = viewportH;
 
       if (options.clip) {
+        // Callers pass viewport (client) coordinates; CDP clip is in document
+        // coordinates, so add the current scroll offset or scrolled pages
+        // capture the wrong region.
+        const scrollX =
+          layout.cssVisualViewport?.pageX ?? layout.cssLayoutViewport?.pageX ?? layout.layoutViewport?.pageX ?? 0;
+        const scrollY =
+          layout.cssVisualViewport?.pageY ?? layout.cssLayoutViewport?.pageY ?? layout.layoutViewport?.pageY ?? 0;
         captureW = Math.max(1, options.clip.width);
         captureH = Math.max(1, options.clip.height);
         captureParams.clip = {
-          x: Math.max(0, options.clip.x),
-          y: Math.max(0, options.clip.y),
+          x: Math.max(0, options.clip.x) + scrollX,
+          y: Math.max(0, options.clip.y) + scrollY,
           width: captureW,
           height: captureH,
           scale: 1
@@ -1204,33 +1341,39 @@ export class CdpManager {
       const maxDim = options.fullPage && !options.clip ? 4096 : 1600;
       const targetDims = computeScaledDimensions(captureW, captureH, options.scale ?? 1, maxDim);
 
-      const needsResize =
-        targetDims.effectiveScale < 0.99 || shot.data.length > MAX_BASE64_CHARS;
-
       let outBase64 = shot.data;
       let outFormat: "png" | "jpeg" = reqFormat;
 
-      if (needsResize && typeof OffscreenCanvas !== "undefined") {
+      if (typeof OffscreenCanvas !== "undefined" && typeof createImageBitmap === "function") {
         const binary = atob(shot.data);
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         const blob = new Blob([bytes], { type: `image/${reqFormat}` });
         const bitmap = await createImageBitmap(blob);
+        // CDP captures at devicePixelRatio (2x on Retina). Always normalise to the
+        // CSS-pixel target size, otherwise the reported scale (1.0) is wrong and
+        // coordinates read off the image land at twice the intended position.
+        const sizeMatches =
+          Math.abs(bitmap.width - targetDims.width) <= 1 &&
+          Math.abs(bitmap.height - targetDims.height) <= 1;
+        if (sizeMatches && shot.data.length <= MAX_BASE64_CHARS) {
+          bitmap.close();
+        } else {
+          const canvas = new OffscreenCanvas(targetDims.width, targetDims.height);
+          const ctx = canvas.getContext("2d")!;
+          ctx.drawImage(bitmap, 0, 0, targetDims.width, targetDims.height);
+          bitmap.close();
 
-        const canvas = new OffscreenCanvas(targetDims.width, targetDims.height);
-        const ctx = canvas.getContext("2d")!;
-        ctx.drawImage(bitmap, 0, 0, targetDims.width, targetDims.height);
-        bitmap.close();
+          let outBlob = await canvas.convertToBlob({ type: `image/${outFormat}`, quality: 0.85 });
+          outBase64 = await blobToBase64(outBlob);
 
-        let outBlob = await canvas.convertToBlob({ type: `image/${outFormat}`, quality: 0.85 });
-        outBase64 = await blobToBase64(outBlob);
-
-        if (outBase64.length > MAX_BASE64_CHARS) {
-          outFormat = "jpeg";
-          for (const q of [0.8, 0.65, 0.5]) {
-            outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: q });
-            outBase64 = await blobToBase64(outBlob);
-            if (outBase64.length <= MAX_BASE64_CHARS) break;
+          if (outBase64.length > MAX_BASE64_CHARS) {
+            outFormat = "jpeg";
+            for (const q of [0.8, 0.65, 0.5]) {
+              outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: q });
+              outBase64 = await blobToBase64(outBlob);
+              if (outBase64.length <= MAX_BASE64_CHARS) break;
+            }
           }
         }
       }
@@ -1274,7 +1417,12 @@ export class CdpManager {
   async evaluate(
     tabId: number,
     expression: string,
-    options: { awaitPromise?: boolean; returnByValue?: boolean; replMode?: boolean } = {}
+    options: {
+      awaitPromise?: boolean;
+      returnByValue?: boolean;
+      replMode?: boolean;
+      contextId?: number;
+    } = {}
   ): Promise<{ value: unknown; error?: string }> {
     const runEval = (replMode: boolean) =>
       this.sendCommand<{
@@ -1288,7 +1436,8 @@ export class CdpManager {
         awaitPromise: options.awaitPromise ?? true,
         returnByValue: options.returnByValue ?? true,
         replMode,
-        userGesture: true
+        userGesture: true,
+        ...(options.contextId !== undefined ? { contextId: options.contextId } : {})
       });
 
     let res = await runEval(options.replMode ?? false);
@@ -1313,6 +1462,39 @@ export class CdpManager {
     if (r.value !== undefined) return { value: r.value };
     if (r.type === "undefined") return { value: undefined };
     return { value: r.description ?? `[${r.type}]` };
+  }
+
+  /**
+   * Find the default (page MAIN world) execution context of a frame that was
+   * tagged with `globalThis.__browsmeFrameMark = mark`. Evaluating there via CDP
+   * is not subject to the page's CSP (unlike `new Function` in the page).
+   * Cross-process iframes (OOPIF) are not visible to the tab session -> undefined.
+   */
+  async findExecutionContextByMark(tabId: number, mark: string): Promise<number | undefined> {
+    await this.attach(tabId);
+    const scan = async (): Promise<number | undefined> => {
+      const contexts = this.executionContextsByTab.get(tabId);
+      if (!contexts) return undefined;
+      for (const [id, info] of contexts) {
+        if (!info.isDefault) continue;
+        const res = await this.sendCommand<{ result?: { value?: unknown } }>(
+          tabId,
+          "Runtime.evaluate",
+          { expression: "globalThis.__browsmeFrameMark", returnByValue: true, contextId: id }
+        ).catch(() => undefined);
+        if (res?.result?.value === mark) return id;
+      }
+      return undefined;
+    };
+    let found = await scan();
+    if (found === undefined) {
+      // Contexts may predate our listener (already attached): re-enable to replay them.
+      this.executionContextsByTab.delete(tabId);
+      await this.rawCommand(tabId, "Runtime.disable").catch(() => {});
+      await this.rawCommand(tabId, "Runtime.enable").catch(() => {});
+      found = await scan();
+    }
+    return found;
   }
 
   async printToPdf(

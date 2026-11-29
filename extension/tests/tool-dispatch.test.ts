@@ -18,6 +18,7 @@ function installChromeMock() {
   const debuggerListeners: Array<(source: { tabId?: number }, method: string, params?: Record<string, unknown>) => void> = [];
   let lastUploadMarker = "browsme_test_marker";
   let shadowFallbackDom = false;
+  let simulateSelectHit = false;
 
   const mockTabs = [
     {
@@ -231,7 +232,12 @@ function installChromeMock() {
           } else if (method === "Network.getResponseBody") {
             cb({ body: '{"ok":true,"items":[1,2]}', base64Encoded: false });
           } else if (method === "Runtime.evaluate") {
-            cb({ result: { type: "number", value: 42 } });
+            const expr = String(params?.expression ?? "");
+            if (simulateSelectHit && expr.includes("closest('select')")) {
+              cb({ result: { type: "string", value: "select" } });
+            } else {
+              cb({ result: { type: "number", value: 42 } });
+            }
           } else if (method === "Page.printToPDF") {
             cb({ data: "JVBERi0xLjQ=" });
           } else if (method === "DOM.getDocument") {
@@ -307,6 +313,9 @@ function installChromeMock() {
     debuggerCalls,
     setShadowFallbackDom(enabled: boolean) {
       shadowFallbackDom = enabled;
+    },
+    setSimulateSelectHit(enabled: boolean) {
+      simulateSelectHit = enabled;
     },
     emitCdpEvent(tabId: number, method: string, params: Record<string, unknown>) {
       for (const l of debuggerListeners) l({ tabId }, method, params);
@@ -800,17 +809,7 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
   });
 
   it("opens agent tabs in the background without stealing window focus and keeps glow steady across clicks/reloads", async () => {
-    const chromeMock = (globalThis as unknown as {
-      chrome: {
-        tabs: {
-          create: ReturnType<typeof vi.fn>;
-          sendMessage: ReturnType<typeof vi.fn>;
-        };
-        windows: {
-          update: ReturnType<typeof vi.fn>;
-        };
-      };
-    }).chrome;
+    const chromeMock = env.chromeMock;
 
     // 1. tabs_create defaults active=false so user focus is not stolen
     const bgTab = await registry.execute("tabs_create", { url: "https://example.com/bg" }, "native");
@@ -820,13 +819,32 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     );
     const bgTabId = (bgTab.data as { id: number }).id;
 
-    // 2. tabs_activate from agent switches tab WITHOUT calling windows.update(focused: true)
+    // 2. tabs_activate from agent selects agent tab WITHOUT calling tabs.update or windows.update
+    chromeMock.tabs.update.mockClear();
     chromeMock.windows.update.mockClear();
     const agentAct = await registry.execute("tabs_activate", { tabId: bgTabId }, "native");
     expect(agentAct.success).toBe(true);
+    expect(chromeMock.tabs.update).not.toHaveBeenCalled();
     expect(chromeMock.windows.update).not.toHaveBeenCalled();
 
-    // 3. tabs_activate from sidepanel DOES focus the Chrome window
+    // 2b. Tool called without tabId after tabs_activate resolves to bgTabId, NOT user's active tab 101
+    chromeMock.scripting.executeScript.mockClear();
+    await registry.execute("get_page_text", {}, "native");
+    expect(chromeMock.scripting.executeScript).toHaveBeenCalledWith(
+      expect.objectContaining({ target: expect.objectContaining({ tabId: bgTabId }) })
+    );
+
+    // 2c. tabs_activate with bringToFront: true DOES switch the tab via tabs.update
+    const frontAct = await registry.execute(
+      "tabs_activate",
+      { tabId: bgTabId, bringToFront: true },
+      "native"
+    );
+    expect(frontAct.success).toBe(true);
+    expect(chromeMock.tabs.update).toHaveBeenCalledWith(bgTabId, { active: true });
+    expect(chromeMock.windows.update).not.toHaveBeenCalled();
+
+    // 3. tabs_activate from sidepanel DOES switch tab and focus the Chrome window
     const panelAct = await registry.execute("tabs_activate", { tabId: bgTabId }, "sidepanel");
     expect(panelAct.success).toBe(true);
     expect(chromeMock.windows.update).toHaveBeenCalledWith(1, { focused: true });
@@ -969,6 +987,13 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
       idleMs: 100
     });
     expect(wf.success).toBe(true);
+    // File chooser interception must NOT be armed permanently on attach (it would
+    // swallow the user's own upload clicks); it is scoped to agent input actions.
+    expect(
+      env.debuggerCalls.some(
+        (c) => c.method === "Page.setInterceptFileChooserDialog" && c.params?.enabled === true
+      )
+    ).toBe(false);
 
     // 2. fullPage screenshot & element ref clip screenshot
     const fullShot = await registry.execute("computer", {
@@ -1243,5 +1268,376 @@ describe("ToolRegistry and Bridge end-to-end dispatch", () => {
     }
     expect(enterEvents[0]?.modifiers).toBe(0);
     expect(enterEvents[1]?.modifiers).toBe(8);
+
+    // 10. Regression: no offscreen sound on failed agent calls, file-chooser intercept on attach,
+    //     right_click contextmenu suppression, and native <select> click guard
+    env.chromeMock.runtime.sendMessage.mockClear();
+    const failRes = await registry.execute("unknown_tool_xyz", {}, "native");
+    expect(failRes.success).toBe(false);
+    const soundCalls = env.chromeMock.runtime.sendMessage.mock.calls.filter(
+      (c: unknown[]) => (c[0] as { type?: string })?.type === "OFFSCREEN_PLAY_SOUND"
+    );
+    expect(soundCalls).toHaveLength(0);
+
+    env.debuggerCalls.length = 0;
+    const rcRes = await registry.execute(
+      "computer",
+      { tabId: 101, action: "right_click", coordinate: [120, 140] },
+      "native"
+    );
+    expect(rcRes.success).toBe(true);
+    const evalCtxIdx = env.debuggerCalls.findIndex(
+      (c) =>
+        c.method === "Runtime.evaluate" &&
+        String(c.params?.expression ?? "").includes("contextmenu")
+    );
+    const mouseDownIdx = env.debuggerCalls.findIndex(
+      (c) => c.method === "Input.dispatchMouseEvent" && c.params?.type === "mousePressed"
+    );
+    expect(evalCtxIdx).toBeGreaterThanOrEqual(0);
+    expect(mouseDownIdx).toBeGreaterThan(evalCtxIdx);
+
+    env.setSimulateSelectHit(true);
+    env.debuggerCalls.length = 0;
+    const selectClick = await registry.execute(
+      "computer",
+      { tabId: 101, action: "left_click", coordinate: [120, 140] },
+      "native"
+    );
+    env.setSimulateSelectHit(false);
+    expect(selectClick.success).toBe(false);
+    expect(selectClick.errorCode).toBe("invalid_arguments");
+    expect(env.debuggerCalls.some((c) => c.method === "Input.dispatchMouseEvent")).toBe(false);
+  });
+  it("scopes file-chooser interception to agent clicks and reports a suppressed picker", async () => {
+    const origSend = env.chromeMock.debugger.sendCommand;
+    env.chromeMock.debugger.sendCommand = vi.fn(
+      (
+        target: { tabId: number },
+        method: string,
+        params: Record<string, unknown> | undefined,
+        cb: (res: unknown) => void
+      ) => {
+        origSend(target, method, params, cb);
+        if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") {
+          env.emitCdpEvent(101, "Page.fileChooserOpened", { mode: "selectSingle", backendNodeId: 5 });
+        }
+      }
+    );
+    try {
+      env.debuggerCalls.length = 0;
+      const res = await registry.execute(
+        "computer",
+        { tabId: 101, action: "left_click", coordinate: [30, 40] },
+        "native"
+      );
+      expect(res.success).toBe(true);
+      expect(res.output).toContain("file picker");
+      expect((res.data as { fileChooserBlocked?: boolean }).fileChooserBlocked).toBe(true);
+      const toggles = env.debuggerCalls
+        .filter((c) => c.method === "Page.setInterceptFileChooserDialog")
+        .map((c) => c.params?.enabled);
+      expect(toggles).toEqual([true, false]);
+      const enableIdx = env.debuggerCalls.findIndex(
+        (c) => c.method === "Page.setInterceptFileChooserDialog" && c.params?.enabled === true
+      );
+      const pressIdx = env.debuggerCalls.findIndex(
+        (c) => c.method === "Input.dispatchMouseEvent" && c.params?.type === "mousePressed"
+      );
+      expect(enableIdx).toBeLessThan(pressIdx);
+    } finally {
+      env.chromeMock.debugger.sendCommand = origSend;
+    }
+  });
+
+  it("does not auto-dismiss a user-initiated beforeunload prompt and exposes it to handle_dialog", async () => {
+    await registry.execute("read_console_messages", { tabId: 101 }, "native"); // attach
+    env.debuggerCalls.length = 0;
+    env.emitCdpEvent(101, "Page.javascriptDialogOpening", {
+      type: "beforeunload",
+      message: "Leave site?",
+      url: "https://example.com/app"
+    });
+    expect(env.debuggerCalls.some((c) => c.method === "Page.handleJavaScriptDialog")).toBe(false);
+    const got = await registry.execute("handle_dialog", { tabId: 101, action: "get" }, "native");
+    expect(got.output).toContain("beforeunload");
+
+    // navigate arms the policy only for its own navigation and disarms it afterwards
+    await registry.execute("navigate", { tabId: 101, url: "https://example.com/next" }, "native");
+    env.debuggerCalls.length = 0;
+    env.emitCdpEvent(101, "Page.javascriptDialogOpening", {
+      type: "beforeunload",
+      message: "Leave site?",
+      url: "https://example.com/next"
+    });
+    expect(env.debuggerCalls.some((c) => c.method === "Page.handleJavaScriptDialog")).toBe(false);
+  });
+
+  it("keeps the debugger attached while device emulation is active, then allows idle detach after reset", async () => {
+    vi.useFakeTimers();
+    try {
+      await permissions.load();
+      await permissions.updateSettings({
+        indicators: { ...permissions.getSettings().indicators, autoDetachDebuggerSec: 1 }
+      });
+      // Re-read auto-detach setting the way bootstrap does
+      (registry as unknown as { deps: { cdp: CdpManager } }).deps.cdp.setAutoDetachSeconds(1);
+
+      const emu = await registry.execute(
+        "emulate_device",
+        { tabId: 101, preset: "iphone_15" },
+        "native"
+      );
+      expect(emu.success).toBe(true);
+      env.chromeMock.debugger.detach.mockClear();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(env.chromeMock.debugger.detach).not.toHaveBeenCalled();
+
+      await registry.execute("emulate_device", { tabId: 101, action: "reset" }, "native");
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(env.chromeMock.debugger.detach).toHaveBeenCalled();
+    } finally {
+      registry.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a hanging tool immediately and reports live activity while it runs", async () => {
+    const origSend = env.chromeMock.debugger.sendCommand;
+    env.chromeMock.debugger.sendCommand = vi.fn(
+      (
+        target: { tabId: number },
+        method: string,
+        params: Record<string, unknown> | undefined,
+        cb: (res: unknown) => void
+      ) => {
+        if (method === "Runtime.evaluate") return; // never answers (e.g. awaiting a stuck Promise)
+        origSend(target, method, params, cb);
+      }
+    );
+    try {
+      const pending = registry.execute(
+        "javascript_tool",
+        { tabId: 101, action: "javascript_exec", text: "new Promise(() => {})" },
+        "native"
+      );
+      await vi.waitFor(() => expect(registry.getActivity().running.length).toBe(1));
+      const act = registry.getActivity().running[0]!;
+      expect(act.tool).toBe("javascript_tool");
+      expect(act.label).toBe("Running script");
+      expect(act.tabId).toBe(101);
+
+      const t0 = Date.now();
+      registry.stopAll();
+      const res = await pending;
+      expect(Date.now() - t0).toBeLessThan(500);
+      expect(res.success).toBe(false);
+      expect(res.errorCode).toBe("aborted");
+      expect(registry.getActivity().running).toHaveLength(0);
+    } finally {
+      env.chromeMock.debugger.sendCommand = origSend;
+    }
+  });
+
+  it("injects indicator scripts on demand when a tab has no content script yet", async () => {
+    const send = env.chromeMock.tabs.sendMessage;
+    let injected = false;
+    send.mockImplementation(async () => {
+      if (!injected) throw new Error("Could not establish connection. Receiving end does not exist.");
+      return { success: true };
+    });
+    env.chromeMock.scripting.executeScript.mockImplementationOnce((async (opts: { files?: string[] }) => {
+      injected = Array.isArray(opts.files) && opts.files.includes("content/visual-indicator.js");
+      return [{ result: undefined }];
+    }) as never);
+    try {
+      await indicators.show(101, permissions.getSettings(), "Browsme · Clicking");
+      expect(injected).toBe(true);
+      const shown = send.mock.calls.filter(
+        (c: unknown[]) => (c[1] as { type?: string }).type === "SHOW_AGENT_INDICATORS"
+      );
+      expect(shown.length).toBeGreaterThanOrEqual(2); // failed attempt + retry after injection
+    } finally {
+      send.mockImplementation(async () => ({ success: true }));
+    }
+  });
+
+  it("shows page indicators for navigate without an explicit tabId", async () => {
+    env.chromeMock.tabs.sendMessage.mockClear();
+    const nav = await registry.execute("navigate", { url: "https://example.org/x" }, "native");
+    expect(nav.success).toBe(true);
+    expect(env.chromeMock.tabs.sendMessage).toHaveBeenCalledWith(
+      101,
+      expect.objectContaining({
+        type: "SHOW_AGENT_INDICATORS",
+        options: expect.objectContaining({ bannerText: "Browsme · Navigating" })
+      })
+    );
+    registry.stopAll();
+  });
+
+  it("does not reset interval schedule alarms on every service-worker start", async () => {
+    env.chromeMock.alarms.getAll.mockResolvedValue([
+      { name: "browsme_schedule_sc_keep", periodInMinutes: 60, scheduledTime: Date.now() + 1_000 }
+    ] as never);
+    env.chromeMock.alarms.create.mockClear();
+    const shortcuts = (registry as unknown as { deps: { shortcuts: ShortcutManager } }).deps.shortcuts;
+    await env.chromeMock.storage.local.set({
+      browsme_shortcuts: [
+        {
+          id: "sc_keep",
+          name: "Hourly",
+          steps: [{ id: "s1", tool: "tabs_context", args: {} }],
+          schedule: { enabled: true, frequency: "interval", intervalMinutes: 60 },
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    });
+    await shortcuts.load();
+    expect(env.chromeMock.alarms.create).not.toHaveBeenCalled();
+    expect(env.chromeMock.alarms.clear).not.toHaveBeenCalled();
+  });
+  it("offsets iframe element coordinates by the exact hosting <iframe> (postMessage probe)", async () => {
+    const exec = env.chromeMock.scripting.executeScript;
+    const orig = exec.getMockImplementation()!;
+    exec.mockImplementation((async (opts: { func: (...a: unknown[]) => unknown; args?: unknown[] }) => {
+      const src = opts.func.toString();
+      if (src.includes("__browsmeFrameProbes") && src.includes("delete")) {
+        return [{ result: { left: 10, top: 20 } }];
+      }
+      if (src.includes("__browsmeFrameProbe")) return [{ result: undefined }];
+      return orig(opts as never);
+    }) as never);
+    try {
+      const res = await registry.execute(
+        "computer",
+        { tabId: 101, action: "hover", ref: "ref_1", frameId: 2 },
+        "native"
+      );
+      expect(res.success).toBe(true);
+      expect((res.data as { x: number; y: number }).x).toBe(160);
+      expect((res.data as { x: number; y: number }).y).toBe(240);
+    } finally {
+      exec.mockImplementation(orig);
+    }
+  });
+
+  it("runs iframe javascript_tool through the frame's CDP execution context (CSP-safe)", async () => {
+    const exec = env.chromeMock.scripting.executeScript;
+    const orig = exec.getMockImplementation()!;
+    let mark = "";
+    let usedNewFunction = false;
+    exec.mockImplementation((async (opts: { func: (...a: unknown[]) => unknown; args?: unknown[] }) => {
+      const src = opts.func.toString();
+      if (src.includes("__browsmeFrameMark")) {
+        mark = String(opts.args?.[0]);
+        return [{ result: undefined }];
+      }
+      if (src.includes("new Function")) usedNewFunction = true;
+      return orig(opts as never);
+    }) as never);
+    const origSend = env.chromeMock.debugger.sendCommand;
+    env.chromeMock.debugger.sendCommand = vi.fn(
+      (
+        target: { tabId: number },
+        method: string,
+        params: Record<string, unknown> | undefined,
+        cb: (res: unknown) => void
+      ) => {
+        if (method === "Runtime.evaluate" && params?.contextId === 7) {
+          if (params.expression === "globalThis.__browsmeFrameMark") {
+            cb({ result: { type: "string", value: mark } });
+          } else {
+            cb({ result: { type: "string", value: `frame:${String(params.expression)}` } });
+          }
+          return;
+        }
+        origSend(target, method, params, cb);
+      }
+    );
+    try {
+      await registry.execute("read_console_messages", { tabId: 101 }, "native"); // attach
+      env.emitCdpEvent(101, "Runtime.executionContextCreated", {
+        context: { id: 7, auxData: { isDefault: true, frameId: "F2" } }
+      });
+      const res = await registry.execute(
+        "javascript_tool",
+        { tabId: 101, frameId: 2, text: "document.title" },
+        "native"
+      );
+      expect(res.success).toBe(true);
+      expect(res.output).toBe("frame:document.title");
+      expect((res.data as { method: string }).method).toBe("cdp_context");
+      expect(usedNewFunction).toBe(false);
+    } finally {
+      exec.mockImplementation(orig);
+      env.chromeMock.debugger.sendCommand = origSend;
+    }
+  });
+
+  it("does not override window.open and restores the user's tab after a page popup", async () => {
+    const created: Array<(t: chrome.tabs.Tab) => void> = [];
+    (env.chromeMock.tabs as unknown as Record<string, unknown>).onCreated = {
+      addListener: (fn: (t: chrome.tabs.Tab) => void) => created.push(fn),
+      removeListener: (fn: (t: chrome.tabs.Tab) => void) => {
+        const i = created.indexOf(fn);
+        if (i >= 0) created.splice(i, 1);
+      }
+    };
+    const exec = env.chromeMock.scripting.executeScript;
+    const injectedSources: string[] = [];
+    const orig = exec.getMockImplementation()!;
+    exec.mockImplementation((async (opts: { func: (...a: unknown[]) => unknown }) => {
+      injectedSources.push(opts.func.toString());
+      return orig(opts as never);
+    }) as never);
+    env.chromeMock.tabs.query.mockImplementation((async (q?: { active?: boolean }) =>
+      q?.active ? [env.mockTabs[0]] : env.mockTabs) as never);
+
+    const origSend = env.chromeMock.debugger.sendCommand;
+    env.chromeMock.debugger.sendCommand = vi.fn(
+      (
+        target: { tabId: number },
+        method: string,
+        params: Record<string, unknown> | undefined,
+        cb: (res: unknown) => void
+      ) => {
+        origSend(target, method, params, cb);
+        if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") {
+          const popup = {
+            id: 900,
+            windowId: 1,
+            groupId: -1,
+            index: 5,
+            title: "Login",
+            url: "https://auth.example.com/",
+            active: true,
+            pinned: false,
+            audible: false,
+            status: "complete",
+            openerTabId: 101
+          };
+          env.mockTabs.push(popup);
+          for (const fn of [...created]) fn(popup as unknown as chrome.tabs.Tab);
+        }
+      }
+    );
+    try {
+      env.chromeMock.tabs.update.mockClear();
+      const res = await registry.execute(
+        "computer",
+        { tabId: 101, action: "left_click", coordinate: [50, 50] },
+        "native"
+      );
+      expect(res.success).toBe(true);
+      expect(injectedSources.some((src) => src.includes("window.open ="))).toBe(false);
+      expect(env.chromeMock.tabs.update).toHaveBeenCalledWith(101, { active: true });
+      expect((res.data as { openedTabs?: Array<{ id: number }> }).openedTabs?.[0]?.id).toBe(900);
+      expect(created).toHaveLength(0); // listener removed
+    } finally {
+      env.chromeMock.debugger.sendCommand = origSend;
+      exec.mockImplementation(orig);
+    }
   });
 });

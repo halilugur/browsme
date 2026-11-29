@@ -35,4 +35,17 @@ describe("Workflow recorder step compiler", () => {
     expect(steps[3]?.tool).toBe("javascript_tool");
     expect(steps[4]).toMatchObject({ tool: "computer", args: { action: "key", text: "Enter" } });
   });
+
+  it("replays by durable selector/coordinate instead of page-scoped refs", () => {
+    const steps = compileRecordedEventsToSteps([
+      { id: "1", kind: "click", timestamp: 1, ref: "ref_9", selector: "#go", coordinate: [10, 20] },
+      { id: "2", kind: "input", timestamp: 2, ref: "ref_3", selector: "#email", value: "a@b.co" },
+      { id: "3", kind: "input", timestamp: 3, ref: "ref_4", selector: "#agree", value: true }
+    ]);
+    expect(steps[0]).toMatchObject({ tool: "computer", args: { action: "left_click", coordinate: [10, 20] } });
+    expect(steps[1]?.tool).toBe("javascript_tool");
+    expect(String(steps[1]?.args.text)).toContain('"#email"');
+    expect(String(steps[2]?.args.text)).toContain("el.click()");
+    expect(String(steps[2]?.args.text)).not.toContain("el.value = true");
+  });
 });

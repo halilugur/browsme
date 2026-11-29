@@ -312,15 +312,21 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     name: "tabs_activate",
     category: "navigation",
     riskLevel: "write",
-    description: "Switch active tab (and optionally bring its browser window to focus).",
+    description:
+      "Select the agent's current working tab (or optionally switch Chrome's visible tab / focus its window).",
     inputSchema: {
       type: "object",
       properties: {
-        tabId: { type: "number", description: "Tab ID to activate." },
+        tabId: { type: "number", description: "Tab ID to select or activate." },
+        bringToFront: {
+          type: "boolean",
+          description:
+            "Actually switch Chrome's visible tab. Default false for agents — background tools work without activation; true from Side Panel."
+        },
         focusWindow: {
           type: "boolean",
           description:
-            "Also bring the Chrome window to the OS foreground (default false for agents, true from Side Panel)."
+            "Also bring the Chrome window to the OS foreground when bringToFront is true (default false for agents, true from Side Panel)."
         }
       },
       required: ["tabId"]

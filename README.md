@@ -26,7 +26,7 @@ Browsme gives AI agents, MCP clients, CLI scripts, and human operators full loca
 - **Optional WebSocket & Hybrid Modes:** Switch between **Native Host** (default), **WebSocket** (for remote/Docker/VM setups), or **Both** directly in Options.
 - **32 Local Automation Tools:** Full mouse/keyboard input (including Unicode & macOS text editing chords), multi-step batching, cross-frame accessibility refs, semantic element search, JS execution with top-level `await`, console/network diagnostics, browser storage/cookies/downloads, PDF export, and GIF recording.
 - **Safety & Permission Guardrails:** Supports `autonomous`, `confirm_sensitive`, and `ask_per_domain` approval modes with visual crosshair target previews, wildcard allow/block URL patterns, and sensitive parameter redaction in network logs.
-- **Live Indicators & Auto Tab Grouping:** Highlights automated tabs with an in-page focus border, phantom cursor, and dedicated `Browsme` tab group so automated tabs stay separated from your personal tabs.
+- **Live Indicators & Auto Tab Grouping:** Highlights automated tabs with an in-page focus border, a status banner naming the current action (with a Stop button), a phantom cursor, a `RUN` badge on the toolbar icon (visible even when the agent works in a background tab), a live "Agent active" strip in the Side Panel, and a dedicated `Browsme` tab group so automated tabs stay separated from your personal tabs.
 - **Live Workflow Recorder & Calendar Schedules:** Record real clicks, typing (passwords masked as `{{password}}`), selects, keys, and navigations into reusable shortcuts scheduled via `chrome.alarms` (`interval`, `once`, `daily`, `weekly`, `monthly`, `annually`).
 
 ## Architecture
@@ -88,7 +88,7 @@ browsme/
    npm run build
    ```
 2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `extension/dist`.
-3. Install the Native Messaging host manifest (automatically computes the unpacked extension ID for `extension/dist`):
+3. Install the Native Messaging host manifest (automatically computes the unpacked extension ID for `extension/dist`). On macOS/Linux it is written for Google Chrome and for every installed Chrome Beta/Dev/Canary, Chromium, Brave, Edge and Vivaldi profile; on Windows it registers `HKCU` keys for Chrome, Chromium, Edge, Brave and Vivaldi. Pass `--extension-id <id>` for a Web Store install:
    ```bash
    npm run install-native-host
    ```
@@ -188,6 +188,8 @@ Both Native Messaging (`stdin`/`stdout` 32-bit little-endian framing) and WebSoc
 | **Workflows & Shortcuts** | `workflow_recorder`, `shortcuts_list`, `shortcuts_execute`, `shortcuts_save`, `shortcuts_delete` | Live event recording with password masking (`{{password}}`) and calendar scheduling via `chrome.alarms` |
 
 ## Privacy, Security & Permissions
+
+**Local bridge hardening:** The HTTP API and WebSocket on `127.0.0.1:9229` reject any request that carries a web-page `Origin` (only `chrome-extension://` and Origin-less CLI/MCP clients are accepted) and any non-loopback `Host` header, and send no CORS headers. A website you visit therefore cannot drive your browser through the bridge (CSRF / DNS rebinding). Set `BROWSME_TOKEN` to additionally require a bearer token.
 
 **Zero Telemetry / Local-Only:** Browsme does **not** include analytics, tracking, ads, or remote servers. All DOM inspection, screenshots, recordings, settings, and execution logs remain strictly inside your browser and your local machine (`127.0.0.1` loopback / local Native Messaging `stdio`).
 

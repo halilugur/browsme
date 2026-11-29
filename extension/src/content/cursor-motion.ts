@@ -28,6 +28,7 @@ declare global {
 }
 
 (() => {
+  if (globalThis.BrowsmeCursorMotion) return;
   const TUNE = {
     baseMs: 80,
     perBitMs: 70,
