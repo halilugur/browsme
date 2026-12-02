@@ -120,6 +120,11 @@ async function main() {
   const mainSrv = await serve("127.0.0.1", {
     "/": () => ["text/html", mainPage(frameSrv.origin)],
     "/popup.html": () => ["text/html", popupPage],
+    "/leave.html": () => [
+      "text/html",
+      '<!doctype html><title>leave</title><button id="b" style="width:300px;height:200px">x</button>' +
+        "<script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; });</script>"
+    ],
     "/download.txt": () => ["text/plain", "download-body", { "Content-Disposition": 'attachment; filename="e2e.txt"' }]
   });
 
@@ -512,6 +517,20 @@ async function main() {
     }
     const after = (await evalExt(`chrome.runtime.sendMessage({ type: "GET_STATE" })`)).executionLogs.length;
     check("execution log survives service-worker restart", Boolean(sw) && after >= Math.min(before, 200) && after > 0, `before=${before} after=${after} sw=${Boolean(sw)}`);
+
+    // --- tabs_close answers a 'Leave site?' prompt instead of hanging ---
+    const leave = await tool("tabs_create", { url: `${mainSrv.origin}/leave.html` });
+    const leaveId = leave.data?.tabId ?? leave.data?.id;
+    await new Promise((r) => setTimeout(r, 500));
+    await tool("computer", { tabId: leaveId, action: "left_click", selector: "#b" }); // user activation arms beforeunload
+    const tc0 = Date.now();
+    const closedLeave = await tool("tabs_close", { tabId: leaveId });
+    const stillThere = (await cdp.send("Target.getTargets")).targetInfos.some((t) => t.url.includes("/leave.html"));
+    check(
+      "tabs_close closes a page with a beforeunload prompt without hanging",
+      closedLeave.success && !stillThere && Date.now() - tc0 < 8000,
+      `${JSON.stringify(closedLeave).slice(0, 200)} still=${stillThere} ms=${Date.now() - tc0}`
+    );
 
     await tool("tabs_close", { closeAgentTabs: true });
   } catch (err) {

@@ -17,6 +17,19 @@ import { WorkflowRecorderManager } from "./workflowRecorder.js";
 
 const cdp = new CdpManager();
 const tabs = new TabManager();
+// Closing a tab is an explicit agent action: answer the page's 'Leave site?'
+// prompt like navigate does, instead of waiting on it forever.
+tabs.setBeforeCloseHook(async (tabIds) => {
+  await Promise.all(
+    tabIds.map(async (tabId) => {
+      await cdp.attach(tabId).catch(() => {});
+      cdp.setBeforeunloadPolicy(tabId, "accept");
+      const pending = cdp.getOpenDialogs(tabId).find((d) => d.type === "beforeunload");
+      if (pending) await cdp.handleDialog(tabId, true).catch(() => {});
+    })
+  );
+  return () => tabIds.forEach((tabId) => cdp.clearBeforeunloadPolicy(tabId));
+});
 const permissions = new PermissionManager();
 const images = new ImageStore();
 const indicators = new IndicatorManager();

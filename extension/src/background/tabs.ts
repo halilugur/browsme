@@ -64,6 +64,10 @@ export class TabManager {
   private labelBySession = new Map<string, string>();
   private statusBySession = new Map<string, SessionStatus>();
   private agentCreatedTabIds = new Set<number>();
+  /** Runs before tabs are removed, e.g. to auto-accept 'Leave site?' prompts. */
+  private beforeCloseHook?: (tabIds: number[]) => Promise<(() => void) | void>;
+  /** How long closeTabs waits for Chrome to actually remove the tabs. */
+  closeTimeoutMs = 10_000;
   /** "Current tab" per caller lane; the Side Panel lane never records one. */
   private agentCurrentTabByLane = new Map<string, number>();
   private laneLocks = new Map<string, Promise<unknown>>();
@@ -650,7 +654,30 @@ export class TabManager {
       this.forgetTab(id);
     }
     this.schedulePersist();
-    await chrome.tabs.remove(tabIds);
+    const undoHook = this.beforeCloseHook ? await this.beforeCloseHook(tabIds).catch(() => undefined) : undefined;
+    // chrome.tabs.remove only resolves once the tabs are gone; a page that shows
+    // a 'Leave site?' prompt would otherwise keep the call pending forever.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), this.closeTimeoutMs);
+    });
+    try {
+      const outcome = await Promise.race([chrome.tabs.remove(tabIds).then(() => "closed" as const), timedOut]);
+      if (outcome === "timeout") {
+        // Do not leave the auto-accept armed for a later user-initiated close.
+        undoHook?.();
+        throw new Error(
+          `Tab(s) ${tabIds.join(", ")} did not close within ${Math.round(this.closeTimeoutMs / 1000)}s; ` +
+            "the page may be showing a 'Leave site?' prompt. Use handle_dialog to answer it."
+        );
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  setBeforeCloseHook(hook: ((tabIds: number[]) => Promise<(() => void) | void>) | undefined): void {
+    this.beforeCloseHook = hook;
   }
 
   async closeAgentCreatedTabs(options: { skipAudible?: boolean } = {}): Promise<number[]> {
