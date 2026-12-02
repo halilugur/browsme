@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Browsme — local Chrome automation for AI agents</title>
+<meta name="description" content="Browsme lets AI agents, MCP clients and scripts automate your own Chrome locally, in their own tab group, with zero telemetry." />
+<link rel="stylesheet" href="site.css" />
+</head>
+<body>
+<main>
+  <header><h1>Browsme</h1></header>
+  <p class="muted">Local Chrome automation for AI agents, MCP clients and scripts — zero cloud, zero telemetry.</p>
+  <nav>
+    <a href="https://chromewebstore.google.com/detail/cbjbmjpmlcicmiinpgjfdhopmdpkbkjj">Chrome Web Store</a>
+    <a href="https://github.com/halilugur/browsme">Source code</a>
+    <a href="support.html">Support</a>
+    <a href="privacy.html">Privacy policy</a>
+  </nav>
+
+  <h2>What it does</h2>
+  <ul>
+    <li>Gives AI agents (via MCP, CLI or HTTP) precise control of your real, signed-in Chrome: clicks, typing, forms, screenshots, accessibility tree, console and network diagnostics, file uploads, PDFs and GIF recordings.</li>
+    <li>Every agent session works only inside its own tab group named after it. Your other tabs stay invisible to agents; drag a tab into the group to share it.</li>
+    <li>A page banner, cursor and toolbar badge show what the agent is doing; <em>Take over</em> and <em>Stop</em> are always one click away.</li>
+    <li>Everything runs on your machine: the bridge listens only on <code>127.0.0.1</code> and rejects requests from web pages.</li>
+  </ul>
+
+  <h2>Get started</h2>
+  <div class="card">
+    <ol>
+      <li>Install Browsme from the Chrome Web Store.</li>
+      <li>Install the local bridge (Node.js 20+, macOS / Linux / Windows):
+<pre>git clone https://github.com/halilugur/browsme.git && cd browsme
+npm install && npm run build -w @browsme/shared && npm run build -w @browsme/bridge
+node bridge/dist/installNativeHost.js</pre></li>
+      <li>Open the Browsme Side Panel (<code>Cmd/Ctrl+E</code>) and click <strong>Native</strong>. Agents can now use <code>http://127.0.0.1:9229</code> (HTTP API, CLI, MCP at <code>/mcp</code>).</li>
+    </ol>
+  </div>
+
+  <footer>Browsme is open source under the Apache License 2.0.</footer>
+</main>
+</body>
+</html>

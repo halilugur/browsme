@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Browsme — Privacy Policy</title>
+<link rel="stylesheet" href="site.css" />
+</head>
+<body>
+<main>
+  <header><h1>Browsme Privacy Policy</h1></header>
+  <nav><a href="index.html">Home</a><a href="support.html">Support</a></nav>
+  <p><strong>Last Updated:</strong> 2026-11-29</p>
+  <p>Browsme is a local-first Chrome extension built for browser inspection, workflow automation, and local developer tooling. Protecting your privacy is foundational to its design.</p>
+  <h2>1. Zero Data Collection &amp; Zero Telemetry</h2>
+  <ul>
+  <li>Browsme does <strong>not</strong> collect, transmit, sell, or share any personal data, browsing history, page content, screenshots, cookies, form values, or usage analytics to any remote server or third party.</li>
+  <li>There are <strong>no</strong> ads, <strong>no</strong> tracking pixels, <strong>no</strong> third-party analytics SDKs, and <strong>no</strong> cloud accounts.</li>
+  </ul>
+  <h2>2. Where Data Lives</h2>
+  <p>All data accessed or created by Browsme remains <strong>exclusively on your local computer</strong>:</p>
+  <ul>
+  <li><strong>Chrome Local Storage (<code>chrome.storage.local</code>):</strong> Stores your extension preferences (including the optional local API token), URL allow/block patterns, trusted domains, and saved workflows/shortcuts locally in your browser profile.</li>
+  <li><strong>Chrome Session Storage (<code>chrome.storage.session</code>):</strong> Keeps the execution log in memory only, so it survives extension service-worker restarts; it is erased when the browser quits and is never synced. You can export or clear it in the Side Panel.</li>
+  <li><strong>Clipboard:</strong> The clipboard is read or written only when the <code>clipboard</code> tool is explicitly invoked; its contents are returned to the caller and never stored or transmitted elsewhere.</li>
+  <li><strong>Settings export</strong> never includes the API token.</li>
+  <li><strong>Loopback / Localhost (<code>127.0.0.1</code>) &amp; Native Messaging (<code>stdio</code>):</strong> External CLI, MCP, or script integrations only communicate over Chrome Native Messaging (<code>com.browsme.host</code>) or a user-configured local WebSocket endpoint (<code>ws://127.0.0.1:9229/browsme</code>). Browsme never makes outbound connections to remote servers.</li>
+  <li><strong>Sensitive Input &amp; Log Redaction:</strong> Password/OTP inputs are masked in accessibility tree snapshots and workflow recordings (<code>{{password}}</code>), and common secret parameters (<code>token</code>, <code>code</code>, <code>authorization</code>, <code>api_key</code>) are redacted from network request diagnostics.</li>
+  </ul>
+  <h2>3. Permissions &amp; User Control</h2>
+  <p>Every browser capability is invoked strictly when triggered by you in the Side Panel, by a schedule you configured, or through a local bridge session you authorized. You can restrict access to a dedicated <code>Browsme</code> tab group, require per-domain or sensitive-tool confirmation, and clear execution logs or trusted domains at any time from <strong>Options</strong> or by uninstalling the extension.</p>
+  <h2>4. Open Source Verification &amp; Contact</h2>
+  <p>Browsme is open source under the Apache License 2.0:</p>
+  <p><a href="https://github.com/halilugur/browsme">https://github.com/halilugur/browsme</a></p>
+  <p>Questions or privacy inquiries can be opened as an issue at:</p>
+  <p><a href="https://github.com/halilugur/browsme/issues">https://github.com/halilugur/browsme/issues</a></p>
+</main>
+</body>
+</html>

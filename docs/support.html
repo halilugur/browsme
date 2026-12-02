@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Browsme — Support</title>
+<link rel="stylesheet" href="site.css" />
+</head>
+<body>
+<main>
+  <header><h1>Browsme Support</h1></header>
+  <nav><a href="index.html">Home</a><a href="privacy.html">Privacy policy</a></nav>
+
+  <h2>Get help</h2>
+  <p>Report a bug or ask a question on GitHub:
+    <a href="https://github.com/halilugur/browsme/issues">github.com/halilugur/browsme/issues</a>.
+    Please include your Chrome version, operating system and the message shown in the Browsme Side Panel.</p>
+
+  <h2>Common issues</h2>
+  <div class="card">
+    <strong>“Access to the specified native messaging host is forbidden”</strong>
+    <p>The local bridge does not allow your extension ID yet. Run this from your <code>browsme</code> folder, then click <em>Ping Native Host</em> in Browsme Options (the Side Panel shows the same command with your ID):</p>
+<pre>node bridge/dist/installNativeHost.js --extension-id &lt;your extension ID&gt;</pre>
+  </div>
+  <div class="card">
+    <strong>“Specified native messaging host not found”</strong>
+    <p>The local bridge is not installed. Follow the steps on the <a href="index.html">home page</a>.</p>
+  </div>
+  <div class="card">
+    <strong>An agent cannot use one of my tabs</strong>
+    <p>Agents only work inside their own tab group. Drag the tab into the agent's group to share it; drag it out to take it back.</p>
+  </div>
+</main>
+</body>
+</html>
