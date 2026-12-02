@@ -97,7 +97,7 @@ export async function handleMcpMessage(
         return ok({
           protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : MCP_PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: "browsme-mcp", version: "1.0.0" }
+          serverInfo: { name: "browsme-mcp", version: "1.0.1" }
         });
       }
       case "ping":

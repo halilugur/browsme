@@ -24,7 +24,8 @@ describe("UI localisation", () => {
       "src/options/main.ts",
       "src/content/visual-indicator.ts",
       "src/content/workflow-recorder.ts",
-      "src/background/permissions.ts"
+      "src/background/permissions.ts",
+      "src/ui/nativeSetup.ts"
     ];
     const missing: string[] = [];
     for (const f of files) {

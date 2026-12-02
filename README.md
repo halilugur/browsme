@@ -72,15 +72,17 @@ browsme/
 
 ### Option A — Chrome Web Store + Local Bridge (Recommended for Users)
 
-1. Install **Browsme** from the Chrome Web Store (coming soon) and copy its Extension ID from `chrome://extensions`.
+1. Install **Browsme** from the Chrome Web Store. Until the local bridge is registered, the Side Panel and Options show *"Access to the specified native messaging host is forbidden"* (or *"not found"*) together with the exact command for your installation, including its Extension ID — copy it from there (or from `chrome://extensions`).
 2. Build the local bridge & register the Chrome Native Messaging host (requires Node.js 20+ on macOS or Linux):
    ```bash
    git clone https://github.com/halilugur/browsme.git
    cd browsme
    npm install
    npm run build -w @browsme/shared && npm run build -w @browsme/bridge
-   node bridge/dist/installNativeHost.js --extension-id <CHROME_EXTENSION_ID>
+   node bridge/dist/installNativeHost.js
    ```
+   The Web Store build (`cbjbmjpmlcicmiinpgjfdhopmdpkbkjj`) is always allowed; pass `--extension-id <ID>` only for other builds (e.g. a self-packaged copy).
+   Re-running the installer adds IDs and keeps the ones already allowed, so the Web Store build and an unpacked dev build can share one host.
 3. Reload the extension in `chrome://extensions` (or open the Side Panel and click the **Native** pill). Chrome will launch `com.browsme.host` automatically and expose `http://127.0.0.1:9229`.
 
 ### Option B — Load Unpacked from Source (Developers)

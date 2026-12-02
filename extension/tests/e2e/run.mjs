@@ -124,6 +124,39 @@ async function main() {
   });
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "browsme-e2e-profile-"));
+
+  // Real Native Messaging chain: Chrome reads host manifests from
+  // <user-data-dir>/NativeMessagingHosts, so this throwaway profile gets its own
+  // com.browsme.host pointing at bridge/dist/nativeHost.js on a free port. It
+  // starts with a *foreign* allowed origin to reproduce "Access ... is forbidden".
+  const { computeUnpackedExtensionId } = await import(path.join(repoRoot, "bridge", "dist", "installNativeHost.js"));
+  const expectedExtId = computeUnpackedExtensionId(fs.realpathSync(distDir));
+  const bridgePort = await new Promise((resolve) => {
+    const probe = http.createServer().listen(0, "127.0.0.1", () => {
+      const port = probe.address().port;
+      probe.close(() => resolve(port));
+    });
+  });
+  const hostDir = path.join(profile, "NativeMessagingHosts");
+  fs.mkdirSync(hostDir, { recursive: true });
+  const hostWrapper = path.join(profile, "browsme-native-host");
+  fs.writeFileSync(
+    hostWrapper,
+    `#!/bin/sh\nBROWSME_PORT=${bridgePort} exec '${process.execPath}' '${path.join(repoRoot, "bridge", "dist", "nativeHost.js")}' "$@"\n`,
+    { mode: 0o755 }
+  );
+  const writeHostManifest = (ids) =>
+    fs.writeFileSync(
+      path.join(hostDir, "com.browsme.host.json"),
+      JSON.stringify({
+        name: "com.browsme.host",
+        description: "Browsme E2E host",
+        path: hostWrapper,
+        type: "stdio",
+        allowed_origins: ids.map((id) => `chrome-extension://${id}/`)
+      })
+    );
+  writeHostManifest(["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]);
   const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), "browsme-e2e-dl-"));
   const args = [
     `--user-data-dir=${profile}`,
@@ -198,6 +231,66 @@ async function main() {
       js(tabId, `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]; })()`);
 
     console.log("\nRunning checks:");
+
+    // --- Native Messaging: forbidden -> setup guidance -> connected -> HTTP + MCP ---
+    check("unpacked extension ID matches the installer's computation", extId === expectedExtId, `${extId} vs ${expectedExtId}`);
+    await evalExt(`chrome.runtime.sendMessage({ type: "NATIVE_PING" })`);
+    await new Promise((r) => setTimeout(r, 600));
+    const forbiddenState = await evalExt(`chrome.runtime.sendMessage({ type: "GET_STATE" })`);
+    check(
+      "host without this extension's ID reports 'forbidden'",
+      /forbidden/i.test(forbiddenState.bridgeStatus.native.lastError ?? ""),
+      JSON.stringify(forbiddenState.bridgeStatus.native)
+    );
+    await evalExt("location.reload(), true").catch(() => {});
+    await new Promise((r) => setTimeout(r, 1200));
+    const pageText = await evalExt("document.body.innerText");
+    check(
+      "Options shows the ID-specific registration command",
+      pageText.includes(`node bridge/dist/installNativeHost.js --extension-id ${extId}`),
+      pageText.slice(pageText.indexOf("Native Messaging"), pageText.indexOf("Native Messaging") + 400)
+    );
+
+    writeHostManifest([extId]); // what `installNativeHost.js --extension-id <id>` does
+    const ping = await evalExt(`chrome.runtime.sendMessage({ type: "NATIVE_PING" })`);
+    const nativeState = (await evalExt(`chrome.runtime.sendMessage({ type: "GET_STATE" })`)).bridgeStatus.native;
+    check("after registering the ID the native host connects", ping?.ok === true && nativeState.state === "connected", JSON.stringify(nativeState));
+    const bridgeBase = `http://127.0.0.1:${bridgePort}`;
+    let httpStatus = null;
+    for (let i = 0; i < 20 && !httpStatus?.connected; i++) {
+      httpStatus = await fetch(`${bridgeBase}/api/status`).then((r) => r.json()).catch(() => null);
+      if (!httpStatus?.connected) await new Promise((r) => setTimeout(r, 250));
+    }
+    check(
+      "native host serves the HTTP bridge for this extension",
+      httpStatus?.connected === true && httpStatus?.extensionId === extId && httpStatus?.transport === "native",
+      JSON.stringify(httpStatus)
+    );
+    const mcp = async (body, sid) => {
+      const r = await fetch(`${bridgeBase}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(sid ? { "Mcp-Session-Id": sid } : {}) },
+        body: JSON.stringify(body)
+      });
+      return { sid: r.headers.get("mcp-session-id"), json: r.status === 202 ? null : await r.json() };
+    };
+    const init = await mcp({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", clientInfo: { name: "e2e-client" } } });
+    const mcpCtx = await mcp(
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "tabs_context", arguments: { createIfEmpty: true } } },
+      init.sid
+    );
+    const mcpNav = await mcp(
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "navigate", arguments: { url: `${mainSrv.origin}/?via=mcp` } } },
+      init.sid
+    );
+    const mcpGroups = await evalExt("chrome.tabGroups.query({}).then((gs) => gs.map((g) => g.title))");
+    check(
+      "MCP over the native bridge drives a tab in a group named after the client",
+      mcpCtx.json?.result?.isError === false &&
+        mcpNav.json?.result?.isError === false &&
+        mcpGroups.some((t) => /E2e Client · [0-9a-f]{4}$/.test(t)),
+      `${JSON.stringify(mcpNav.json?.result?.content?.[0])} groups=${JSON.stringify(mcpGroups)}`
+    );
 
     // --- tabs & navigation ---
     const created = await tool("tabs_create", { url: `${mainSrv.origin}/` });

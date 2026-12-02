@@ -8,6 +8,7 @@ import {
 } from "@browsme/shared";
 import { brandLogoSvg, icon } from "../ui/icons.js";
 import { t as tl } from "../ui/i18n.js";
+import { renderNativeSetupCard } from "../ui/nativeSetup.js";
 
 let snapshot: ExtensionStateSnapshot | null = null;
 let saveNotice = "";
@@ -432,7 +433,11 @@ function render(): void {
               style: snapshot?.bridgeStatus.native.lastError ? "color:var(--err);font-size:11.5px;" : "font-size:11.5px;"
             },
             nativeInfoText
-          )
+          ),
+          ...((): HTMLElement[] => {
+            const card = renderNativeSetupCard(snapshot?.bridgeStatus.native.lastError);
+            return card ? [card] : [];
+          })()
         )
       );
     }

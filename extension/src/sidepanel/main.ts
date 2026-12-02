@@ -16,6 +16,7 @@ import {
 } from "@browsme/shared";
 import { brandLogoSvg, icon } from "../ui/icons.js";
 import { t as tl } from "../ui/i18n.js";
+import { renderNativeSetupCard } from "../ui/nativeSetup.js";
 
 type MainTab = "tools" | "inspector" | "flows" | "activity";
 type InspectorTab = "tabs" | "console" | "network" | "dialogs";
@@ -567,6 +568,12 @@ function renderTabsBar(): HTMLElement {
 
 function renderToolsTab(): HTMLElement {
   const container = el("div", { class: "panel-body" });
+
+  const nativeCard =
+    (state.snapshot?.settings.bridge.transportMode ?? "native") !== "websocket"
+      ? renderNativeSetupCard(state.snapshot?.bridgeStatus.native.lastError)
+      : null;
+  if (nativeCard) container.append(nativeCard);
 
   const pending = state.snapshot?.pendingPermissions ?? [];
   if (pending.length > 0) {

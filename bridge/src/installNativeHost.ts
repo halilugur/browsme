@@ -20,6 +20,35 @@ export function computeUnpackedExtensionId(absPath: string): string {
   return id;
 }
 
+const EXTENSION_ID_RE = /^[a-p]{32}$/;
+
+/** Browsme as published on the Chrome Web Store; always allowed by the host. */
+export const OFFICIAL_STORE_EXTENSION_IDS = ["cbjbmjpmlcicmiinpgjfdhopmdpkbkjj"];
+
+/**
+ * Union of the origins already allowed by an existing host manifest and the new
+ * IDs, so registering the Web Store build never drops the unpacked dev build
+ * (or vice versa). Invalid IDs are rejected.
+ */
+export function mergeAllowedOrigins(existingManifestJson: string | null, ids: Iterable<string>): string[] {
+  const out = new Set<string>();
+  if (existingManifestJson) {
+    try {
+      const prev = JSON.parse(existingManifestJson) as { allowed_origins?: unknown };
+      for (const o of Array.isArray(prev.allowed_origins) ? prev.allowed_origins : []) {
+        if (typeof o === "string" && /^chrome-extension:\/\/[a-p]{32}\/$/.test(o)) out.add(o);
+      }
+    } catch {
+      // Corrupt manifest: rebuild from the new IDs
+    }
+  }
+  for (const id of ids) {
+    if (!EXTENSION_ID_RE.test(id)) throw new Error(`Invalid Chrome extension ID '${id}' (expected 32 letters a-p).`);
+    out.add(`chrome-extension://${id}/`);
+  }
+  return Array.from(out);
+}
+
 function parseCliExtensionIds(argv: string[]): string[] {
   const ids: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -122,7 +151,7 @@ async function main() {
   const extDist = path.join(repoRoot, "extension", "dist");
   const realExtDist = fs.existsSync(extDist) ? fs.realpathSync(extDist) : extDist;
 
-  const idSet = new Set<string>();
+  const idSet = new Set<string>(OFFICIAL_STORE_EXTENSION_IDS);
   for (const id of parseCliExtensionIds(process.argv.slice(2))) {
     idSet.add(id);
   }
@@ -132,14 +161,17 @@ async function main() {
   idSet.add(computeUnpackedExtensionId(realExtDist));
 
   const wrapperPath = writeWrapper();
-  const manifest = {
-    name: NATIVE_HOST_NAME,
-    description: "Browsme Chrome Native Messaging Host",
-    path: wrapperPath,
-    type: "stdio",
-    allowed_origins: Array.from(idSet).map((id) => `chrome-extension://${id}/`)
+  const buildManifest = (existingPath: string | null) => {
+    const existing = existingPath && fs.existsSync(existingPath) ? fs.readFileSync(existingPath, "utf8") : null;
+    return {
+      name: NATIVE_HOST_NAME,
+      description: "Browsme Chrome Native Messaging Host",
+      path: wrapperPath,
+      type: "stdio",
+      allowed_origins: mergeAllowedOrigins(existing, idSet)
+    };
   };
-  const manifestJson = JSON.stringify(manifest, null, 2) + "\n";
+  let manifest = buildManifest(null);
   const installed: string[] = [];
 
   if (process.platform === "win32") {
@@ -150,7 +182,8 @@ async function main() {
     );
     fs.mkdirSync(manifestDir, { recursive: true });
     const manifestPath = path.join(manifestDir, `${NATIVE_HOST_NAME}.json`);
-    fs.writeFileSync(manifestPath, manifestJson, "utf8");
+    manifest = buildManifest(manifestPath);
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
     for (const target of getNativeHostTargets("win32", os.homedir())) {
       try {
         execFileSync("reg", ["add", target.registryKey!, "/ve", "/t", "REG_SZ", "/d", manifestPath, "/f"], {
@@ -167,7 +200,8 @@ async function main() {
       if (!target.always && !fs.existsSync(browserProfileDir)) continue;
       fs.mkdirSync(target.manifestDir!, { recursive: true });
       const manifestPath = path.join(target.manifestDir!, `${NATIVE_HOST_NAME}.json`);
-      fs.writeFileSync(manifestPath, manifestJson, "utf8");
+      manifest = buildManifest(manifestPath);
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
       installed.push(`${target.browser} (${manifestPath})`);
     }
   }

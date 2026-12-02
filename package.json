@@ -1,6 +1,6 @@
 {
   "name": "browsme",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "Apache-2.0",
   "private": true,
   "description": "Browsme \u2014 Full-capacity Chrome MV3 browser automation extension, bridge, CLI, and MCP server",

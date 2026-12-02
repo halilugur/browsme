@@ -196,6 +196,12 @@ const TR: Record<string, string> = {
   "When set, every local bridge request must send this token. Use it as BROWSME_TOKEN for the CLI and MCP server. Empty = any local process may control the browser.":
     "Ayarlıysa her yerel köprü isteği bu token'ı göndermelidir. CLI ve MCP sunucusu için BROWSME_TOKEN olarak kullanın. Boş = yerel her süreç tarayıcıyı kontrol edebilir.",
   "{n} saved workflow shortcut(s).": "{n} kayıtlı iş akışı kısayolu.",
+  "The native host does not allow this extension ID yet": "Native host bu eklenti kimliğine henüz izin vermiyor",
+  "The Browsme native host is not installed": "Browsme native host kurulu değil",
+  "Register this installation (ID {id}) once from your browsme folder, then click Ping Native Host:":
+    "Bu kurulumu (kimlik {id}) browsme klasörünüzden bir kez kaydedin, ardından Native Host'u Sına'ya tıklayın:",
+  "Install the local bridge once (Node.js 20+), then click Ping Native Host:":
+    "Yerel köprüyü bir kez kurun (Node.js 20+), ardından Native Host'u Sına'ya tıklayın:",
   "Agents work only in their own tabs": "Ajanlar yalnızca kendi sekmelerinde çalışsın",
   "Each agent session works only inside its own tab group named after it (e.g. \u201cClaude Code \u00b7 3fa2\u201d) and cannot see or touch your other tabs. To share a tab with an agent, drag it into that group; drag it out to take it back.":
     "Her ajan oturumu yalnızca kendi adını taşıyan sekme grubunda çalışır (ör. \u201cClaude Code \u00b7 3fa2\u201d) ve diğer sekmelerinizi göremez, dokunamaz. Bir sekmeyi ajanla paylaşmak için o gruba sürükleyin; geri almak için gruptan çıkarın.",
