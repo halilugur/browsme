@@ -23,8 +23,9 @@ This checks `manifest.json` rules (`manifest_version: 3`, name <= 45 chars, desc
   `Local Chrome MV3 browser automation with Native/WebSocket bridge, CDP control, DOM & a11y tools, diagnostics, and GIF recording.`
 - **Category:** `Productivity` or `Developer Tools`
 - **Language:** `English` (with additional locales optional later)
-- **Official Homepage / Support URL:** `https://github.com/halilugur/browsme`
-- **Privacy Policy URL:** `https://github.com/halilugur/browsme/blob/main/PRIVACY.md`
+- **Homepage URL:** `https://halilugur.github.io/browsme/`
+- **Support URL:** `https://halilugur.github.io/browsme/support.html`
+- **Privacy Policy URL:** `https://halilugur.github.io/browsme/privacy.html`
 - **Detailed Description (ready to paste):**
   ```text
   Browsme is a local-first Chrome automation workbench and DevTools Protocol toolkit designed for developers, QA engineers, and local AI/MCP workflows.
